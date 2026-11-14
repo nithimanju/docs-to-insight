@@ -419,6 +419,25 @@ Docling/PDF workloads unusably slow compared with copying code into the image.
 
 ---
 
+## [2026-11-05] GPU + VLM compose overlays for Docling
+
+**Chose:** Two opt-in overlays beside the base dev compose:
+`docker-compose.gpu.yml` (`gpus: all`) and `docker-compose.vlm.yml`
+(`DOCLING_IS_VLM=true`, `shm_size: 2gb`). Together they run Docling's VLM
+pipeline (Granite-Docling, Transformers engine) on the local NVIDIA GPU, per
+configuration C in the Docling parser decision.
+**Rejected:** Flipping `DOCLING_IS_VLM` in `.env` — it would change the default
+for every run and make A/B comparison error-prone. A separate GPU image
+(`nvidia/cuda` base) — PyPI torch wheels on Linux already bundle CUDA libs, so
+the slim image works and stays shared with CPU runs.
+**Trade-off accepted:** Four `-f` flags for the VLM run; the first run downloads
+the model into the shared HF cache.
+**How we'd know this was wrong:** `torch.cuda.is_available()` is False in the
+container, or VLM parsing is no faster than CPU, or VRAM is exhausted on normal
+pages.
+
+---
+
 ## [2026-10-28] Packaging (pyproject.toml), Postgres migrations, driver, and compose layout
 
 **Chose:**

@@ -1,0 +1,16 @@
+# Overlay: run the Docling VLM pipeline (Granite-Docling) on the NVIDIA GPU.
+# Always combine with docker-compose.gpu.yml, e.g.:
+#   docker compose --env-file .env \
+#     -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml \
+#     -f docker/dev/docker-compose.gpu.yml -f docker/dev/docker-compose.vlm.yml \
+#     up -d
+services:
+  dev:
+    environment:
+      # `environment` wins over `env_file`, so .env can stay on the standard pipeline.
+      DOCLING_IS_VLM: "true"
+      DOCLING_VLM_PRESET: ${DOCLING_VLM_PRESET:-granite_docling}
+      # Avoid CUDA allocator fragmentation on small consumer GPUs.
+      PYTORCH_CUDA_ALLOC_CONF: expandable_segments:True
+    # PyTorch dataloaders / VLM batching use shared memory; Docker's 64MB default is too small.
+    shm_size: 2gb
