@@ -8,8 +8,8 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from pydantic import ValidationError
 
 from src.embed.client import EmbeddingFailedError
-from src.injest.dto.ingest_dto import IngestMetadata, IngestResult
-from src.injest.services.ingest_service import (
+from src.ingest.dto.ingest_dto import IngestMetadata, IngestResult
+from src.ingest.services.ingest_service import (
     MAX_UPLOAD_BYTES,
     InvalidDocumentError,
     ingest_document,

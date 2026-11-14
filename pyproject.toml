@@ -35,6 +35,11 @@ include = ["src*"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+python_files = ["*_test.py"]
+addopts = "--import-mode=importlib"
+markers = [
+  'integration: exercises several source files together or needs real services (deselect with -m "not integration")',
+]
 
 [tool.ruff]
 line-length = 100

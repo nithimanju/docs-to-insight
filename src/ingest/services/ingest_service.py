@@ -9,17 +9,17 @@ from __future__ import annotations
 
 import time
 from io import BytesIO
-from pathlib import PurePath
+from pathlib import PureWindowsPath
 from typing import Any
 
 from docling.datamodel.base_models import DocumentStream
 
 from src.config.index_settings import get_index_setting
 from src.embed.client import EmbeddingFailedError, embed_documents
-from src.injest.docling.chunker import chunk_docling_document
-from src.injest.docling.converter import convert_document
-from src.injest.docling.models import DocumentRecord
-from src.injest.dto.ingest_dto import IngestMetadata, IngestResult
+from src.ingest.docling.chunker import chunk_docling_document
+from src.ingest.docling.converter import convert_document
+from src.ingest.docling.models import DocumentRecord
+from src.ingest.dto.ingest_dto import IngestMetadata, IngestResult
 from src.persistance.document_repo import insert_document
 from src.persistance.index_repo import (
     finish_index_run,
@@ -86,7 +86,7 @@ def _validate_request(
     meta = IngestMetadata.model_validate(metadata)
     _validate_content(content)
     # Directories stripped: S3 keys / API names carry prefixes, and doc_id is the stem.
-    filename = PurePath(meta.filename).name
+    filename = PureWindowsPath(meta.filename).name
     if not filename:
         raise InvalidDocumentError("metadata.filename is empty", 422)
     return meta, filename

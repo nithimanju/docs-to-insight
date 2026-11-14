@@ -1,10 +1,10 @@
-"""Tests for src.injest.docling.models — the extraction-time dataclasses."""
+"""Tests for src.ingest.docling.models — the extraction-time dataclasses."""
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from src.injest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord
+from src.ingest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord
 
 
 def _region(**overrides):

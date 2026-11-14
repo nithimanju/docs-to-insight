@@ -30,6 +30,9 @@ class DocumentChunk:
     region: list[dict[str, Any]] | None = None
     embedding_vector: list[float] | None = None
     chunk_id: int | None = None
+    document_name: str | None = None
+    page: int | None = None
+    score: float | None = None
 
 
 @dataclass

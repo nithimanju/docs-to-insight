@@ -1,4 +1,4 @@
-"""Tests for the pure helper functions in src.injest.docling.chunker.
+"""Tests for the pure helper functions in src.ingest.docling.chunker.
 
 Only the duck-typed, non-network helpers are covered here (label/region/
 hash/name/confidence/error extraction, and chunk-record assembly from a fake
@@ -12,13 +12,9 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-import pytest
-
 from docling_core.types.doc import DocItemLabel
 
-from tests.conftest import make_bbox, make_doc_item, make_prov
-
-from src.injest.docling.chunker import (
+from src.ingest.docling.chunker import (
     _bbox_dict,
     _build_chunk_record,
     _confidence_dict,
@@ -30,6 +26,7 @@ from src.injest.docling.chunker import (
     _source_hash,
     _table_structure_for_chunk,
 )
+from tests.conftest import make_bbox, make_doc_item, make_prov
 
 
 class TestLabelValue:

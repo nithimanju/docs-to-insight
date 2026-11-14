@@ -867,7 +867,8 @@ worked" when summarising runs, or the eval step needs a single run-level rollup
 `metadata` (a JSON string form field). The router reads the bytes and parses the
 metadata into a dict, then calls a transport-independent
 `ingest_document(content: bytes, metadata: dict) -> IngestResult` in
-`src/injest/routers/document_ingest.py`. This function holds the pipeline that was
+`src/ingest/services/ingest_service.py` (the router is `src/ingest/routers/ingest_router.py`).
+This function holds the pipeline that was
 in `src/app.py::main()` (convert, chunk, embed, index_version, index_run,
 insert_document, finish_index_run). Needs `python-multipart` added to dependencies.
 **Rejected:** JSON body with base64 content — about 33% larger payload, whole file
@@ -889,8 +890,12 @@ only a small adapter returning `(bytes, metadata)`, and the core `ingest_documen
 does not know where the file came from. `convert_document`,
 `convert_to_docling_document` and `convert_document_via_vlm` change from
 `file_path: str` to `source: str | DocumentStream`. The name passed is the original
-filename with directories stripped (`PurePath(name).name`), because S3 keys and API
-names carry prefixes and `doc_id` is `Path(name).stem`. A fresh stream is built per
+filename with directories stripped using `PureWindowsPath(name).name`, because S3 keys
+and API names carry prefixes and `doc_id` is `Path(name).stem`. `PureWindowsPath` treats
+both `/` and `\` as separators on every OS (it never touches the filesystem), so the
+Linux server and a Windows dev machine derive the same name from a POSIX key or a
+Windows client path; plain `PurePath` would not split `C:\x\a.pdf` on Linux. A POSIX
+filename that really contains a backslash is therefore cut at it, which we accept. A fresh stream is built per
 `convert()` call (Docling consumes it). Read from the installed Docling source:
 format is sniffed from the first bytes, `document_hash` is a content hash in both
 the path and stream branches, and `DocumentLimits` apply the same way (they can be
@@ -966,6 +971,86 @@ owns security. Until then it must not be exposed publicly. Failed-run marking is
 extra scope beyond moving `main()`.
 **How we'd know this was wrong:** runs stay at `running` after failures in the run
 summaries, or oversized or non-PDF uploads reach Docling.
+
+## [2026-11-14] Test layout: mirror src/, `<file>_test.py`, integration tests named by purpose
+**Chose:** Tests under `tests/` mirror the `src/` tree, one test file per source file,
+named `<source_file_name>_test.py`. Example: `src/ingest/services/ingest_service.py` is
+tested in `tests/ingest/services/ingest_service_test.py`, and
+`src/ingest/routers/ingest_router.py` in `tests/ingest/routers/ingest_router_test.py`.
+Tests for a file cover that file's functions with its dependencies faked (no Docling
+model, TEI or Postgres needed). Integration tests exercise more than one source file
+together (even with Docling, TEI and Postgres faked at the edges) or use real services.
+They live in `tests/integration/`, are named for what they check, not for a file, e.g.
+`ingest_upload_flow_test.py`, and carry `@pytest.mark.integration`, so
+`pytest -m "not integration"` runs only the per-file tests. Shared fakes stay in
+`tests/conftest.py`. pytest runs with `--import-mode=importlib` (set in `pytest.ini`,
+which takes precedence over `pyproject.toml`) so two test files with
+the same name in different folders do not clash. Applied on 2026-11-14: the seven flat
+`tests/test_*.py` files were moved to this layout, and the `src/injest` package was
+renamed `src/ingest` (spelling fix) at the same time.
+**Rejected:** a flat `tests/` folder with `test_<topic>.py` files (the current state) —
+nothing says which test covers which source file, so finding or checking the tests for a
+change means searching, and files tend to collect unrelated tests.
+**Rejected:** test files beside the source in `src/` — mixes test code into the
+package that gets built and installed in the Docker image.
+**Trade-off accepted:** the test tree must be kept in step with `src/` when files move
+or are renamed. Behaviour that spans files has no obvious home, so it goes under
+`tests/integration/`, and what belongs there is a judgement call.
+**How we'd know this was wrong:** test files stop matching their source file (renames
+not followed), `tests/integration/` grows into a second copy of the unit tests, or the
+mirrored folders are mostly empty because tests are written only for a few files.
+
+## [2026-11-14] Dev image: cached dependency layer, source copied last
+**Chose:** `docker/dev/Dockerfile` installs dependencies in their own layer before any
+source is copied. `pyproject.toml` is copied alone, its `[project] dependencies` are
+read with `tomllib` into a requirements file, and `pip install -r` runs with a BuildKit
+pip cache mount (`# syntax=docker/dockerfile:1`, `--mount=type=cache`). Only after that
+are `README.md` and `src` copied and `pip install --no-deps .` run, which just installs
+our own package. The image has a default `CMD` that runs uvicorn on port 8000 without
+`--reload`; `docker-compose.yml` overrides it with `--reload` for dev and publishes the
+port. In dev the bind mount (`../..:/workspace`) puts live code over the copied `src`;
+a cloud runtime has no mount and runs the baked-in copy, so the same Dockerfile can
+produce a deployable image. Empty `__init__.py` files were added to `src/retrieve`,
+`src/retrieve/routers` and `src/retrieve/services` so `pip install .` packages them
+like the other folders.
+**Rejected:** the previous order (`COPY src` then `pip install --no-cache-dir .`) — any
+source edit invalidated the install layer and re-downloaded docling and torch on every
+build, and `--no-cache-dir` also disabled pip's download cache.
+**Rejected:** dropping `COPY src` and relying on the bind mount alone — fast in dev, but
+a cloud image would start without our code (`ModuleNotFoundError: src`).
+**Rejected:** a separate production Dockerfile now — deployment is Increment 4; this
+layout already gives a working image, and a multi-stage slim image can come then.
+**Trade-off accepted:** dependency versions are open ranges (`docling>=2.143.0` etc.),
+so whenever `pyproject.toml` changes and the layer rebuilds, pip can pick newer
+releases and two builds can differ. A lock file is the fix and is left for its own
+decision. The requirements file comes from `pyproject.toml` at build time, so a new
+dependency is picked up only by rebuilding the image. `--no-deps` means a package we
+import but forgot to declare in `pyproject.toml` is found only at runtime.
+**How we'd know this was wrong:** a code-only change still triggers a dependency
+download (layer order or cache mount not working), the image differs from what
+`pyproject.toml` says (stale requirements), a rebuild changes parser or embedder output
+because a dependency moved (then pin with a lock file), or the cloud image fails on a
+missing module that dev had through the bind mount.
+
+## [2026-11-15] Baseline retrieval: cosine top-k, query prompt, location output
+**Chose:** one SQL query over `document_chunk` joined to `document`, ordered by pgvector
+cosine distance (`<=>`), `LIMIT k`. `score = 1 - distance` (higher is better). k comes
+from `RETRIEVE_TOP_K` in settings (default 20). The query is embedded with
+`embed_queries` and its default `web_search_query` prompt; documents are indexed with no
+prompt, as the model card specifies. Each result carries `chunk_id`, `score`,
+`document_name`, `page` (lowest page in `chunk_region`) and the full `chunk_region`, so
+the resolver can map a hit to the golden set's `{doc_id, page, region}`.
+**Rejected:** inner product (`<#>`) — ranks the same as cosine on normalised vectors but
+breaks silently if normalisation is ever turned off.
+**Rejected:** embedding queries with no prompt — the model is trained to take a query prompt, and the mismatch would lower recall without any error.
+**Trade-off accepted:** exact scan, no vector index yet (HNSW comes after all vectors are
+inserted), so latency grows linearly with chunk count. `page` is the first page only, so
+multi-page chunks are matched on their first page. `metadata` filtering is accepted but
+not applied. `doc_id` is not returned; `document_name` stands in for it.
+**How we'd know this was wrong:** recall@k in the baseline run is far below what the
+chunks suggest (wrong prompt or metric), scores are not in 0–1 (vectors not
+normalised), golden-set pages are missed because the answer sits on a later page of a
+multi-page chunk, or query latency becomes a problem before Increment 1 (add the index).
 
 ## Debug drill
 
