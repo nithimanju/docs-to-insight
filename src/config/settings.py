@@ -72,5 +72,8 @@ CHUNKER_VERSION: str = os.getenv("CHUNKER_VERSION", "0.1")
 # Index configuration
 INDEX_VERSION_ID: str | None = os.getenv("INDEX_VERSION_ID") or None
 
+API_TITLE: str = os.getenv("API_TITLE", "Doc-Intel-APPlication")
+API_VERSION: str = os.getenv("API_VERSION", "0.1.0")
+
 # Logging configuration
 LOG_FILE: str = os.getenv("LOG_FILE", "logs/doc-intel.log")

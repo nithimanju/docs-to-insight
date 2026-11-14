@@ -1,0 +1,221 @@
+"""Ingest pipeline: convert, chunk, embed, index_version, index_run, insert_document.
+
+Moved from ``src/app.py::main``. Transport-independent: the upload endpoint, and later
+S3 or API adapters, only need to produce ``(bytes, metadata)``. See the 2026-11-14
+``decisions.md`` entries for the input, sync, metadata and error choices.
+"""
+
+from __future__ import annotations
+
+import time
+from io import BytesIO
+from pathlib import PurePath
+from typing import Any
+
+from docling.datamodel.base_models import DocumentStream
+
+from src.config.index_settings import get_index_setting
+from src.embed.client import EmbeddingFailedError, embed_documents
+from src.injest.docling.chunker import chunk_docling_document
+from src.injest.docling.converter import convert_document
+from src.injest.docling.models import DocumentRecord
+from src.injest.dto.ingest_dto import IngestMetadata, IngestResult
+from src.persistance.document_repo import insert_document
+from src.persistance.index_repo import (
+    finish_index_run,
+    insert_index_run,
+    insert_index_version_if_not_exist,
+)
+from src.utils.logger import logger
+from src.vo.catalog_vo import STATUS_COMPLETED, STATUS_FAILURE, STATUS_RUNNING, Status
+from src.vo.document_vo import Document
+from src.vo.index_vo import IndexRun
+
+MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+_PDF_MAGIC = b"%PDF-"
+
+
+class InvalidDocumentError(ValueError):
+    """The uploaded bytes cannot be ingested (empty, too large, not a PDF)."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
+    """Ingest one document given its bytes and a metadata dict.
+
+    Transport-independent: callers (upload endpoint, S3 or API adapters) only
+    need to produce ``(bytes, metadata)``.
+    """
+    meta, filename = _validate_request(content, metadata)
+    document_source = meta.source_url or filename
+    created_by = meta.created_by
+
+    started = time.perf_counter()
+    document = _convert_and_chunk(content, filename)
+    embedded = _embed_chunks(document)
+    index_run = _start_index_run(document, created_by)
+    stored = _store_document(document, index_run, document_source, created_by, started)
+    _close_index_run(index_run, STATUS_COMPLETED, created_by, started)
+
+    logger.info(
+        "stored document_id=%s index_run_id=%s confidences=%s chunks=%s doc_id=%s",
+        stored.document_id,
+        index_run.index_run_id,
+        len(stored.confidences),
+        len(stored.chunks),
+        document.doc_id,
+    )
+    return IngestResult(
+        document_id=stored.document_id,
+        index_run_id=index_run.index_run_id,
+        doc_id=document.doc_id,
+        status=str(document.status),
+        chunk_count=len(document.chunks),
+        embedded_count=embedded,
+        errors=list(document.errors),
+    )
+
+
+def _validate_request(
+    content: bytes, metadata: dict[str, Any]
+) -> tuple[IngestMetadata, str]:
+    """Check metadata and bytes; return the metadata and the bare filename."""
+    meta = IngestMetadata.model_validate(metadata)
+    _validate_content(content)
+    # Directories stripped: S3 keys / API names carry prefixes, and doc_id is the stem.
+    filename = PurePath(meta.filename).name
+    if not filename:
+        raise InvalidDocumentError("metadata.filename is empty", 422)
+    return meta, filename
+
+
+def _validate_content(content: bytes) -> None:
+    if not content:
+        raise InvalidDocumentError("Empty document", 422)
+    if len(content) > MAX_UPLOAD_BYTES:
+        raise InvalidDocumentError(
+            f"Document exceeds {MAX_UPLOAD_BYTES} bytes", 413
+        )
+    if not content.startswith(_PDF_MAGIC):
+        raise InvalidDocumentError("Only PDF documents are supported", 415)
+
+
+def _convert_and_chunk(content: bytes, filename: str) -> DocumentRecord:
+    """Docling-convert the in-memory PDF, then chunk it."""
+    stream = DocumentStream(name=filename, stream=BytesIO(content))
+    conversion = convert_document(stream)
+    document = chunk_docling_document(conversion)
+    logger.info(
+        "done doc_id=%s status=%s chunks=%s source_hash=%s",
+        document.doc_id,
+        document.status,
+        len(document.chunks),
+        document.source_hash[:16],
+    )
+    return document
+
+
+def _embed_chunks(document: DocumentRecord) -> int:
+    """Embed every chunk; return how many got a vector.
+
+    Chunks the embedder rejects are recorded in ``document.errors``, and the
+    document status drops to ``partial_success`` or ``failure``.
+    """
+    texts = [chunk.content for chunk in document.chunks]
+    ids = [chunk.chunk_id for chunk in document.chunks]
+    try:
+        vectors = embed_documents(texts, ids=ids)
+    except EmbeddingFailedError:
+        logger.exception("TEI embed failed for doc_id=%s", document.doc_id)
+        raise
+
+    embedded = 0
+    for chunk, vector in zip(document.chunks, vectors, strict=True):
+        if vector is None:
+            document.errors.append(
+                {"chunk_id": chunk.chunk_id, "error": "embed_rejected"}
+            )
+            continue
+        chunk.embedding_vector = vector
+        embedded += 1
+
+    if document.chunks and embedded < len(document.chunks):
+        document.status = "failure" if embedded == 0 else "partial_success"
+
+    logger.info(
+        "embedded=%s skipped=%s status=%s doc_id=%s",
+        embedded,
+        len(document.chunks) - embedded,
+        document.status,
+        document.doc_id,
+    )
+    return embedded
+
+
+def _start_index_run(document: DocumentRecord, created_by: str) -> IndexRun:
+    """Persist the index version if new, then open a RUNNING index run for it."""
+    index_version = insert_index_version_if_not_exist(get_index_setting())
+    document.index_version = index_version
+    document.index_version_id = str(index_version.index_version_id)
+    logger.info(
+        "index_version=%s id=%s chunker_id=%s parser_id=%s embedder_id=%s doc_id=%s",
+        index_version.version,
+        index_version.index_version_id,
+        index_version.chunker.chunker_id,
+        index_version.parser.parser_id,
+        index_version.embedder.embedder_id,
+        document.doc_id,
+    )
+
+    index_run = insert_index_run(
+        IndexRun(
+            doc_count=1,
+            chunk_count=len(document.chunks),
+            status=Status(name=STATUS_RUNNING, created_by=created_by),
+            index_version=index_version,
+            created_by=created_by,
+        )
+    )
+    document.index_run = index_run
+    logger.info(
+        "index_run_id=%s index_version_id=%s doc_id=%s",
+        index_run.index_run_id,
+        index_version.index_version_id,
+        document.doc_id,
+    )
+    return index_run
+
+
+def _store_document(
+    document: DocumentRecord,
+    index_run: IndexRun,
+    document_source: str,
+    created_by: str,
+    started: float,
+) -> Document:
+    """Insert the document; if that fails, mark the run FAILURE and re-raise."""
+    try:
+        return insert_document(
+            document, document_source=document_source, created_by=created_by
+        )
+    except Exception:
+        # Decision 2026-11-14: do not leave the run at RUNNING after a failure.
+        try:
+            _close_index_run(index_run, STATUS_FAILURE, created_by, started)
+        except Exception:  # noqa: BLE001 - never mask the original error
+            logger.exception("could not mark index_run_id=%s failed", index_run.index_run_id)
+        raise
+
+
+def _close_index_run(
+    index_run: IndexRun, status_name: str, created_by: str, started: float
+) -> None:
+    """Set the run's final status (COMPLETED or FAILURE) and elapsed time."""
+    finish_index_run(
+        index_run,
+        Status(name=status_name, created_by=created_by),
+        time.perf_counter() - started,
+    )
