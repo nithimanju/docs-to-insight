@@ -9,7 +9,7 @@ from typing import Any
 
 from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
-from docling.datamodel.base_models import InputFormat
+from docling.datamodel.base_models import DocumentStream, InputFormat
 from docling.datamodel.document import ConversionResult
 from docling.datamodel.pipeline_options import (
     HeadingHierarchyOptions,
@@ -50,6 +50,11 @@ class ConversionOutput:
     def document(self) -> Any:
         return self.result.document
 
+
+
+def _source_name(source: str | DocumentStream) -> str:
+    """Label for logs: the path itself, or the stream's name."""
+    return source.name if isinstance(source, DocumentStream) else source
 
 
 def _resolve_pdf_backend(name: str) -> Any:
@@ -96,13 +101,16 @@ def load_docling_config() -> DoclingConvertConfig:
 
 
 def convert_document(
-    file_path: str,
+    source: str | DocumentStream,
     modes: dict[str, Any] | None = None,
     *,
     is_vlm: bool | None = None,
     vlm_preset: str | None = None,
 ) -> ConversionOutput:
-    """Convert a PDF via the standard pipeline or the VLM pipeline.
+    """Convert a PDF (file path or in-memory ``DocumentStream``) via the standard
+    pipeline or the VLM pipeline.
+
+    A ``DocumentStream`` is consumed by Docling: build a fresh one per call.
 
     When ``is_vlm`` / ``modes`` / ``vlm_preset`` are omitted, values come from
     ``load_docling_config()`` (env-driven). Returns the full ConversionResult
@@ -114,28 +122,31 @@ def convert_document(
     format_options = modes if modes is not None else cfg.modes
 
     if use_vlm:
-        return convert_document_via_vlm(file_path, preset=preset)
+        return convert_document_via_vlm(source, preset=preset)
     if format_options is None:
         raise ValueError("modes is required when is_vlm=False")
-    return convert_to_docling_document(file_path, format_options)
+    return convert_to_docling_document(source, format_options)
 
 
-def convert_to_docling_document(file_path: str, modes: dict[str, Any]) -> ConversionOutput:
-    logger.info("Converting %s to docling document (standard pipeline)", file_path)
+def convert_to_docling_document(
+    source: str | DocumentStream, modes: dict[str, Any]
+) -> ConversionOutput:
+    name = _source_name(source)
+    logger.info("Converting %s to docling document (standard pipeline)", name)
     start = datetime.now(timezone.utc)
     converter = DocumentConverter(format_options=modes)
-    result = converter.convert(file_path)
+    result = converter.convert(source)
     end = datetime.now(timezone.utc)
     logger.info(
         "Converted %s (status=%s)",
-        file_path,
+        name,
         getattr(result.status, "value", result.status),
     )
     return ConversionOutput(result=result, start_date=start, end_time=end)
 
 
 def convert_document_via_vlm(
-    file_path: str,
+    source: str | DocumentStream,
     *,
     preset: str = "granite_docling",
 ) -> ConversionOutput:
@@ -144,7 +155,8 @@ def convert_document_via_vlm(
     Uses the preset API (recommended). Engine is MLX on Apple Silicon, Transformers
     everywhere else (including the Linux Docker host).
     """
-    logger.info("Converting %s via VLM pipeline (preset=%s)", file_path, preset)
+    name = _source_name(source)
+    logger.info("Converting %s via VLM pipeline (preset=%s)", name, preset)
 
     engine_options = (
         MlxVlmEngineOptions()
@@ -169,11 +181,11 @@ def convert_document_via_vlm(
         }
     )
     start = datetime.now(timezone.utc)
-    result = converter.convert(source=file_path)
+    result = converter.convert(source=source)
     end = datetime.now(timezone.utc)
     logger.info(
         "Converted %s via VLM (status=%s)",
-        file_path,
+        name,
         getattr(result.status, "value", result.status),
     )
     return ConversionOutput(result=result, start_date=start, end_time=end)

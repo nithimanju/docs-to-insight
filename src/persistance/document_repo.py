@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+from collections.abc import Iterator
 from dataclasses import asdict
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any
 
 import psycopg
 from psycopg.types.json import Jsonb
@@ -15,7 +16,7 @@ from src.config.postgres import connect
 from src.config.settings import DB_BATCH_SIZE
 from src.injest.docling.models import DocumentRecord
 from src.persistance.catalog_repo import ensure_status
-from src.vo.catalog_vo import STATUS_PARTIAL_SUCCESS, STATUS_FAILURE, STATUS_SUCCESS, Status
+from src.vo.catalog_vo import STATUS_FAILURE, STATUS_PARTIAL_SUCCESS, STATUS_SUCCESS, Status
 from src.vo.document_vo import Document, DocumentChunk, DocumentConfidence
 
 

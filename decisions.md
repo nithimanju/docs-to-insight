@@ -862,6 +862,111 @@ the data is usable. Old test documents 1 and 2 still point at a lowercase
 worked" when summarising runs, or the eval step needs a single run-level rollup
 (then add a run status derived from its documents, e.g. `PARTIAL_SUCCESS`).
 
+## [2026-11-14] Ingest endpoint shape: multipart upload + JSON metadata
+**Chose:** `POST /ingest` takes `multipart/form-data` with `file` (`UploadFile`) and
+`metadata` (a JSON string form field). The router reads the bytes and parses the
+metadata into a dict, then calls a transport-independent
+`ingest_document(content: bytes, metadata: dict) -> IngestResult` in
+`src/injest/routers/document_ingest.py`. This function holds the pipeline that was
+in `src/app.py::main()` (convert, chunk, embed, index_version, index_run,
+insert_document, finish_index_run). Needs `python-multipart` added to dependencies.
+**Rejected:** JSON body with base64 content — about 33% larger payload, whole file
+in memory, and request-size limits hit earlier; awkward from browsers and curl.
+**Rejected:** raw `application/pdf` body with metadata in headers or query — a
+metadata dict does not fit in headers.
+**Trade-off accepted:** metadata is a JSON string inside a form field, so it is
+parsed and validated by hand (into a pydantic model) instead of by FastAPI.
+**How we'd know this was wrong:** uploads fail on the proxy body-size limit, or
+clients keep sending malformed metadata JSON (then move to a JSON body with a
+pydantic model, or split metadata into separate form fields). The core function
+takes bytes and a dict, so the transport can change without touching it.
+
+## [2026-11-14] Ingest input handling: in-memory DocumentStream
+**Chose:** Documents reach Docling as `DocumentStream(name=<filename>,
+stream=BytesIO(content))`, with no file written to disk. Sources are UI uploads,
+S3 or other cloud storage, and external APIs; each one yields bytes, so each needs
+only a small adapter returning `(bytes, metadata)`, and the core `ingest_document`
+does not know where the file came from. `convert_document`,
+`convert_to_docling_document` and `convert_document_via_vlm` change from
+`file_path: str` to `source: str | DocumentStream`. The name passed is the original
+filename with directories stripped (`PurePath(name).name`), because S3 keys and API
+names carry prefixes and `doc_id` is `Path(name).stem`. A fresh stream is built per
+`convert()` call (Docling consumes it). Read from the installed Docling source:
+format is sniffed from the first bytes, `document_hash` is a content hash in both
+the path and stream branches, and `DocumentLimits` apply the same way (they can be
+tightened as a second guard next to our own max-bytes cap).
+**Rejected:** temp file per request — every source would do fetch, write, path,
+cleanup; adds disk I/O and filename sanitising, and fails on a read-only container
+filesystem.
+**Trade-off accepted:** the whole file is held in RAM (Docling and pdfium may hold
+copies), and the converter signature changes. A max-bytes cap limits the damage.
+**How we'd know this was wrong:** peak memory during ingest is dominated by the held
+bytes, or concurrent large ingests run out of memory; a backend (Tesseract or VLM
+path, not yet tested) rejects streams; or `source_hash` from a stream differs from
+the path-based hash of the same file, which would break comparison with existing
+rows. A spike converting `dot_67913_DS1.pdf` both ways runs before any code change.
+Fallback is a temp file behind the same bytes-based core.
+
+## [2026-11-14] Ingest runs synchronously
+**Chose:** `POST /ingest` is a plain `def` endpoint (FastAPI runs it in its
+threadpool). It returns when the pipeline finishes, with document id, index run id,
+chunk count and document status. It is not `async def`, because the pipeline is
+blocking CPU/GPU work and would block the event loop.
+**Rejected:** `202 Accepted` with a job id, `BackgroundTasks` and a polling
+endpoint — needs job state, failure and restart semantics, and a status endpoint;
+background tasks die with the process.
+**Rejected:** an external queue and worker (Celery, RQ, SQS) — new infrastructure
+that Increments 0 to 1 do not need.
+**Trade-off accepted:** a request can take seconds to minutes and may hit client or
+proxy timeouts; each in-flight ingest holds a threadpool slot, and parallel ingests
+contend for the GPU. Moving to the 202 pattern later is cheap because `index_run`
+already has `RUNNING` and `COMPLETED` states: create the run first, return its id,
+finish in the background.
+**How we'd know this was wrong:** p95 request time exceeds the proxy timeout at the
+Increment 4 deploy, or concurrent ingests run the GPU out of memory.
+
+## [2026-11-14] Ingest metadata contract
+**Chose:** `metadata` is a JSON object parsed into a pydantic model. Required:
+`filename` (becomes `document_name`). Optional to start with: `source_url`,
+`licence`, `description`, `created_by` (default `"system"`). These mirror the
+`corpus/manifest.json` fields so ingested documents stay traceable. The set is not
+closed: more keys are expected as the feature grows. `document_source` is
+`metadata["source_url"]` when present, otherwise the sanitized filename. Unknown
+keys are rejected with 422 until they are added to the model.
+**Rejected:** free-form dict accepted as is — typos and drift in key names would be
+stored silently.
+**Trade-off accepted:** adding a metadata key needs a model change (and, if it is
+stored, a schema change). Existing rows have a repo-relative path in
+`document_source`, so old and new rows differ in kind.
+**How we'd know this was wrong:** callers keep needing keys the model lacks, or
+`document_source` values from different sources can no longer be compared.
+
+## [2026-11-14] Ingest duplicates: no pre-check
+**Chose:** Each request creates a new `index_run`, so ingesting the same file twice
+stores it twice, in two runs. There is no hash pre-check. This extends the
+2026-11-04 ingestion-order entry, which accepted the same behaviour for the CLI.
+**Rejected:** checking `source_hash` first and returning 409 or the existing
+document id — deferred, not wanted yet while the corpus is built by hand.
+**Trade-off accepted:** repeated uploads duplicate documents and chunks, which would
+also distort retrieval results if it happened on the real corpus.
+**How we'd know this was wrong:** duplicate documents appear in search results, or
+the corpus count in `index_run` stops matching the count of unique documents.
+
+## [2026-11-14] Ingest validation and error mapping
+**Chose:** Reject before Docling runs: empty or non-PDF content (415/422) and
+content above a max-bytes constant (413). `EmbeddingFailedError` maps to 502 (TEI is
+upstream). Partial embedding returns 200 with `status="partial_success"` and the
+`errors` list in the body, as `main()` does today. If a failure happens after
+`insert_index_run`, the run should be marked failed instead of left at `running`;
+that needs a failure status constant (check `src/vo/catalog_vo.py`).
+**Rejected:** letting exceptions surface as 500 — callers could not tell bad input
+from an upstream outage.
+**Trade-off accepted:** there is no authentication on the endpoint; Increment 3
+owns security. Until then it must not be exposed publicly. Failed-run marking is
+extra scope beyond moving `main()`.
+**How we'd know this was wrong:** runs stay at `running` after failures in the run
+summaries, or oversized or non-PDF uploads reach Docling.
+
 ## Debug drill
 
 
