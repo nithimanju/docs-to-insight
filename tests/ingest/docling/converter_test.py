@@ -1,4 +1,4 @@
-"""Tests for src.injest.docling.converter — config resolution only.
+"""Tests for src.ingest.docling.converter — config resolution only.
 
 These patch attributes directly on the already-imported ``src.config.settings``
 module object rather than setting env vars and reloading, so they never touch
@@ -8,13 +8,12 @@ the real project ``.env`` file and don't depend on load order.
 from __future__ import annotations
 
 import pytest
-
 from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
 from docling.datamodel.accelerator_options import AcceleratorDevice
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import RapidOcrOptions, TesseractCliOcrOptions
 
-from src.injest.docling.converter import (
+from src.ingest.docling.converter import (
     DoclingConvertConfig,
     _resolve_pdf_backend,
     get_default_modes,

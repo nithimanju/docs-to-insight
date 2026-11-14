@@ -1,0 +1,14 @@
+# Keep the build context small: the image needs only pyproject.toml, README.md and src/.
+.venv/
+.git/
+.github/
+**/__pycache__/
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+corpus/
+golden/
+logs/
+tests/
+docs/
+.env

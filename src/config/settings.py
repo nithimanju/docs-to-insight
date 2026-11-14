@@ -72,6 +72,9 @@ CHUNKER_VERSION: str = os.getenv("CHUNKER_VERSION", "0.1")
 # Index configuration
 INDEX_VERSION_ID: str | None = os.getenv("INDEX_VERSION_ID") or None
 
+# Retrieval configuration
+RETRIEVE_TOP_K: int = int(os.getenv("RETRIEVE_TOP_K", "20"))
+
 API_TITLE: str = os.getenv("API_TITLE", "Doc-Intel-APPlication")
 API_VERSION: str = os.getenv("API_VERSION", "0.1.0")
 

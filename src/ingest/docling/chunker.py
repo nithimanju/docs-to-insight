@@ -18,8 +18,8 @@ from src.config.settings import (
     HF_TOKEN,
     INDEX_VERSION_ID,
 )
-from src.injest.docling.converter import ConversionOutput
-from src.injest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord
+from src.ingest.docling.converter import ConversionOutput
+from src.ingest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord
 from src.utils.logger import logger
 
 

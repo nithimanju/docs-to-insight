@@ -14,7 +14,7 @@ from psycopg.types.json import Jsonb
 
 from src.config.postgres import connect
 from src.config.settings import DB_BATCH_SIZE
-from src.injest.docling.models import DocumentRecord
+from src.ingest.docling.models import DocumentRecord
 from src.persistance.catalog_repo import ensure_status
 from src.vo.catalog_vo import STATUS_FAILURE, STATUS_PARTIAL_SUCCESS, STATUS_SUCCESS, Status
 from src.vo.document_vo import Document, DocumentChunk, DocumentConfidence

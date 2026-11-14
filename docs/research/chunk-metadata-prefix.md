@@ -13,7 +13,7 @@ A comparison of parsed chunks against the source PDF for `dot_67913_DS1.pdf`
 - The document's title, subject and AC number appear in no chunk. The first
   chunk starts at "1. PURPOSE."
 - Chunks carry only a heading path, which `HybridChunker.contextualize()` adds
-  in `src/injest/docling/chunker.py`.
+  in `src/ingest/docling/chunker.py`.
 
 So a question such as "What is the subject of AC 00-1?" has no chunk that can
 answer it. This note collects the evidence on which metadata is worth adding
