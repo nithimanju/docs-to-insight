@@ -154,3 +154,15 @@ def test_document_is_matched_by_file_stem_not_by_path_or_extension():
     assert resolve_question(q, [chunk("alpha", "uploads/doc_a.PDF")]).hit
     assert not resolve_question(q, [chunk("alpha", "doc_a2.pdf")]).hit  # a longer stem is another file
     assert not resolve_question(q, [chunk("alpha", None)]).hit  # a chunk with no document name
+
+
+def test_ocr_spacing_and_soft_hyphen_still_match_on_the_quote_path():
+    res = resolve_question(question(loc(quote="This w i l l permit the re­ quirement")),
+                           [chunk("This wil l permit the requirement")])
+    assert res.hit and res.locations[0].path == "quote" and res.quote_failures == 0
+
+
+def test_a_different_digit_is_still_a_quote_failure():
+    res = resolve_question(question(loc(quote="shall not exceed 0.24 BTU")),
+                           [chunk("shall not exceed 0.024 BTU")])
+    assert res.hit and res.locations[0].path == "page_fallback" and res.quote_failures == 1

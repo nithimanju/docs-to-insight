@@ -35,3 +35,12 @@ def fold(text: str) -> str:
     replacement character and curly quotes to ``"``.
     """
     return _LINE_BREAK_HYPHEN.sub("", normalize_ws(text).translate(_QUOTE_MARKS))
+
+
+def squash(text: str) -> str:
+    """``fold`` plus every whitespace character and soft hyphen removed (decisions.md 2026-11-29).
+
+    Used only to compare a quote with chunk text, so OCR spacing differences
+    (``w i l l`` vs ``wil l``) and soft hyphens do not hide a real match.
+    """
+    return re.sub(r"\s+", "", fold(text).replace("­", ""))
