@@ -6,7 +6,7 @@ services:
     image: doc-intel-dev:latest
     container_name: doc-intel-dev
     working_dir: /workspace
-    command: uvicorn src.app:app --host 0.0.0.0 --port 8000 --reload
+    command: uvicorn src.app:app --host 0.0.0.0 --port 8000 --reload --reload-dir src
     ports:
       - "${API_HOST_PORT:-8000}:8000"
     stdin_open: true

@@ -89,6 +89,7 @@ def ingest_pipeline(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> N
     monkeypatch.setattr(
         svc, "insert_index_version_if_not_exist", lambda s: make_index_version()
     )
+    monkeypatch.setattr(svc, "document_exists", lambda version_id, name: calls.get("exists", False))
     monkeypatch.setattr(svc, "insert_index_run", fake_insert_run)
     monkeypatch.setattr(svc, "insert_document", fake_insert_document)
     monkeypatch.setattr(svc, "finish_index_run", fake_finish)

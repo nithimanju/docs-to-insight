@@ -12,6 +12,7 @@ from io import BytesIO
 from pathlib import PureWindowsPath
 from typing import Any
 
+import psycopg.errors
 from docling.datamodel.base_models import DocumentStream
 
 from src.config.index_settings import get_index_setting
@@ -20,7 +21,7 @@ from src.ingest.docling.chunker import chunk_docling_document
 from src.ingest.docling.converter import convert_document
 from src.ingest.docling.models import DocumentRecord
 from src.ingest.dto.ingest_dto import IngestMetadata, IngestResult
-from src.persistance.document_repo import insert_document
+from src.persistance.document_repo import document_exists, insert_document
 from src.persistance.index_repo import (
     finish_index_run,
     insert_index_run,
@@ -43,6 +44,13 @@ class InvalidDocumentError(ValueError):
         self.status_code = status_code
 
 
+class DuplicateDocumentError(InvalidDocumentError):
+    """An active copy of this document already exists under the current index version."""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message, 409)
+
+
 def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     """Ingest one document given its bytes and a metadata dict.
 
@@ -54,6 +62,7 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     created_by = meta.created_by
 
     started = time.perf_counter()
+    _reject_duplicate(filename)  # cheap: before the slow conversion
     document = _convert_and_chunk(content, filename)
     embedded = _embed_chunks(document)
     index_run = _start_index_run(document, created_by)
@@ -90,6 +99,19 @@ def _validate_request(
     if not filename:
         raise InvalidDocumentError("metadata.filename is empty", 422)
     return meta, filename
+
+
+def _reject_duplicate(filename: str) -> None:
+    """Raise ``DuplicateDocumentError`` if this file is already active under the version.
+
+    Resolving the index version here is idempotent; ``_start_index_run`` does it again.
+    """
+    index_version = insert_index_version_if_not_exist(get_index_setting())
+    if document_exists(index_version.index_version_id, filename):
+        raise DuplicateDocumentError(
+            f"{filename!r} is already ingested under index_version_id="
+            f"{index_version.index_version_id}; deactivate it first to ingest it again"
+        )
 
 
 def _validate_content(content: bytes) -> None:
@@ -201,12 +223,17 @@ def _store_document(
         return insert_document(
             document, document_source=document_source, created_by=created_by
         )
-    except Exception:
+    except Exception as exc:
         # Decision 2026-11-14: do not leave the run at RUNNING after a failure.
         try:
             _close_index_run(index_run, STATUS_FAILURE, created_by, started)
         except Exception:  # noqa: BLE001 - never mask the original error
             logger.exception("could not mark index_run_id=%s failed", index_run.index_run_id)
+        if isinstance(exc, psycopg.errors.UniqueViolation):
+            # same file or same content already active under this version (decisions 2026-11-29)
+            raise DuplicateDocumentError(
+                f"{document.doc_id!r} duplicates an active document under this index version"
+            ) from exc
         raise
 
 

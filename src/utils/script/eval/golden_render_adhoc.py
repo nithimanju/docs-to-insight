@@ -9,14 +9,14 @@ manifest = json.loads(Path("corpus/manifest.json").read_text(encoding="utf-8-sig
 raw_path_by_doc = {d["doc_id"]: d["raw_path"] for d in manifest["documents"]}
 
 pairs = [
-    ("faa-71377", [498, 492]),
-    ("faa-71377", [130, 131, 132]),
-    ("faa-71377", [239, 240]),
-    ("faa-71377", [328, 329]),
-    ("faa-71377", [477, 478]),
-    ("faa-71377", [554, 556]),
-    ("faa-71377", [569, 570]),
-    ("faa-71377", [338, 340]),
+    ("dot_71377_DS1", [498, 492]),
+    ("dot_71377_DS1", [130, 131, 132]),
+    ("dot_71377_DS1", [239, 240]),
+    ("dot_71377_DS1", [328, 329]),
+    ("dot_71377_DS1", [477, 478]),
+    ("dot_71377_DS1", [554, 556]),
+    ("dot_71377_DS1", [569, 570]),
+    ("dot_71377_DS1", [338, 340]),
 ]
 
 out_dir = Path("corpus/.cache/multihop_images")

@@ -8,9 +8,10 @@ import psycopg
 
 from src.config.postgres import connect
 from src.config.settings import RETRIEVE_TOP_K
-from src.utils import logger
+from src.utils.logger import logger
 from src.vo.document_vo import DocumentChunk
 
+# Deactivated documents and chunks are never returned (decisions.md 2026-11-29).
 _SEARCH_SQL = """
     SELECT c.chunk_id, c.content, c.reading_order, c.content_hash,
            c.chunk_label, c.chunk_heading_path, c.chunk_region,
@@ -18,6 +19,7 @@ _SEARCH_SQL = """
            c.embedding_vector <=> %s::vector AS distance
     FROM document_chunk c
     JOIN document d ON d.document_id = c.document_id
+    WHERE c.active AND d.active
     ORDER BY c.embedding_vector <=> %s::vector
     LIMIT %s;
 """

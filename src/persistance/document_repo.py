@@ -114,11 +114,13 @@ def _vector_literal(vector: list[float] | None) -> str | None:
 def _insert_document_row(conn: psycopg.Connection, document: Document) -> int:
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO document (index_run_id, document_name, document_source, "
-            "status_id, source_hash, start_time, end_time, errors, created_date, created_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING document_id",
+            "INSERT INTO document (index_run_id, index_version_id, document_name, "
+            "document_source, status_id, source_hash, start_time, end_time, errors, "
+            "created_date, created_by) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING document_id",
             (
                 document.index_run.index_run_id,
+                document.index_run.index_version.index_version_id,
                 document.document_name,
                 document.document_source,
                 document.status.status_id,
@@ -131,6 +133,25 @@ def _insert_document_row(conn: psycopg.Connection, document: Document) -> int:
             ),
         )
         return cur.fetchone()[0]
+
+
+def document_exists(
+    index_version_id: int, document_name: str, conn: psycopg.Connection | None = None
+) -> bool:
+    """True if an active document with this file name exists under the index version.
+
+    Used to refuse a duplicate before the slow conversion (decisions.md 2026-11-29); the
+    partial unique indexes on ``document`` remain the guarantee.
+    """
+    if conn is None:
+        with connect() as own_conn:
+            return document_exists(index_version_id, document_name, own_conn)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT 1 FROM document WHERE active AND index_version_id = %s AND document_name = %s",
+            (index_version_id, document_name),
+        )
+        return cur.fetchone() is not None
 
 
 def _batches(items: list, size: int) -> Iterator[list]:
@@ -193,8 +214,9 @@ def insert_document(
 ) -> Document:
     """Insert document, then its confidences, then its chunks, in one transaction.
 
-    No duplicate check: a second insert of the same (index_run, source_hash)
-    fails on the UNIQUE constraint. Opens its own connection unless one is passed in.
+    No duplicate check here: a second active copy of the same file name or content under
+    one index version fails on the partial UNIQUE indexes (psycopg ``UniqueViolation``).
+    Opens its own connection unless one is passed in.
     """
     if conn is None:
         with connect() as own_conn:
