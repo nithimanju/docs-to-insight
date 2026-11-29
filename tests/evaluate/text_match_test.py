@@ -29,3 +29,18 @@ def test_fold_undoes_line_break_hyphens_and_replacement_marks():
 
 def test_fold_leaves_a_hyphen_before_a_capital_alone():
     assert fold("Wire- Gauge") == "Wire- Gauge"
+
+
+def test_squash_ignores_whitespace_and_soft_hyphens():
+    from src.evaluate.text_match import squash
+
+    assert squash("a l i n e  of") == squash("a line of") == "alineof"
+    assert squash("re­ quirement") == "requirement"
+    assert squash("Noise ,") == squash("Noise,")
+
+
+def test_squash_still_distinguishes_digits_and_case():
+    from src.evaluate.text_match import squash
+
+    assert squash("0.24 BTU") != squash("0.024 BTU")
+    assert squash("A b") != squash("a b")

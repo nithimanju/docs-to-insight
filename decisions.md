@@ -1368,6 +1368,55 @@ Earlier log entries still use the old name.
 files were updated (remove the fallback), or someone sets both names to different values (the new
 name wins, and that is the case the test pins).
 
+## [2026-11-29] Quote matching ignores whitespace and soft hyphens
+Amends the normalisation rule in [2026-11-15] (resolver and metrics contract).
+**Why now:** eval run 11 had 38 of 75 matched locations on `page_fallback` after a tried quote.
+Checked against the stored chunks, 16 of the 38 were the same text with different characters:
+scanned FAA pages where OCR splits words differently (`w i l l` vs `wil l`, `Noise,` vs
+`Noise ,`) and a soft hyphen (U+00AD) that `fold` did not remove. 20 more were table text that
+Docling reshapes (`key, column = value`) and 2 were genuine retrieval misses.
+**Chose:** quote matching compares text with all whitespace removed and soft hyphens (U+00AD)
+removed, on both sides, after the existing `fold` rules. The stored quote is never changed. The
+page and document checks (a location only matches when the chunk is in the right document,
+and a fallback still needs the right page) are what keep a quote match trustworthy, so
+the comparison itself can be whitespace-blind. The path is still recorded; a page fallback after a
+tried quote is still a quote failure. The golden sanity run (every question given its own
+evidence page) must still pass.
+**Rejected:** matching on letters and digits only, ignoring case and punctuation — it would
+also match quotes that differ in a digit sign, a decimal point or a unit mark, which in
+this corpus changes the answer. **Rejected:** leaving `fold` as it was and re-drafting quotes
+to the OCR output — it couples the golden set to the parser (golden rule 1).
+**Trade-off accepted:** removing spaces can join two words and produce a false match, which
+is only likely on a quote that already nearly matches. Table quotes that Docling reshapes
+(about 20 locations in run 11) and `�` standing in for a bullet are NOT handled here; they
+stay on page fallback and visible as quote failures until decided separately.
+**How we'd know this was wrong:** a quote match on a chunk that does not contain the answer
+(spot-check newly matched locations), the quote-failure count dropping with no
+matching change in what the chunks say, or the sanity run showing a `page_fallback`.
+
+## [2026-11-30] Increment 0 baseline: eval run 13
+**Chose:** eval run 13 is the recorded baseline: dense retrieval only (cosine top-20 over
+pgvector, `microsoft/harrier-oss-v1-270m`, Docling hybrid chunker v0.1, parser 2.143.0, index
+version 1), 236 documents, 9,483 chunks, resolved with the whitespace and soft-hyphen matching
+of [2026-11-29]. Overall: recall@1 0.4625, recall@5 0.6875, MRR 0.5758, NDCG@10 0.6331, hit rate
+0.8875 over 80 scored questions (6 skipped). Recorded in the README results table.
+**Rejected:** run 11 as the baseline — it used the earlier resolver (38 page fallbacks, 175
+documents, a different golden hash). It stays in the eval history, not as the reference.
+**Rejected:** run 12 — same resolver and golden set as run 13, but 217 documents; the corpus grew
+to 236 before run 13, and a baseline must match the index it was measured on.
+**Trade-off accepted:** the corpus grew from 175 to 236 documents across runs 11 to 13 and
+retrieval changed with it, so recall fell between runs for reasons unrelated to any technique;
+runs 11 to 13 are not comparable with each other. 24 questions (25 locations) still resolve on
+page fallback, mostly table text that Docling reshapes; table quotes are deliberately not handled
+yet, so strictness differs between question types. `path_counts` counts questions per path while
+`quote_failures` counts locations (q086 has two fallback locations), so the two differ by one.
+The CI tolerance is not set by this entry. Run 13 stores git sha 753cb3f, but the resolver
+change was uncommitted, so the sha alone does not reproduce the run until that change is committed.
+**How we'd know this was wrong:** the corpus or the golden set changes again before the next
+technique is measured (re-baseline first, never compare across a changed index), the README numbers
+cannot be reproduced from stored run 13 on a clean checkout, or the sanity run starts showing
+`page_fallback`.
+
 ## Debug drill
 
 

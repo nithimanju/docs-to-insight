@@ -3,7 +3,8 @@
 Rules are logged in decisions.md [2026-11-15] and summarised in CLAUDE.md ("Resolving
 retrieved chunks to golden locations"). In short, per golden ``source_locations`` entry:
 
-1. quote first: every ``...``-fragment of ``evidence_quote`` is found, after folding, in a
+1. quote first: every ``...``-fragment of ``evidence_quote`` is found, after folding (whitespace and
+   soft hyphens ignored), in a
    retrieved chunk of the right document, or across two adjacent chunks;
 2. otherwise page fallback: the golden page is among the pages in a chunk's ``region``;
 3. the path is recorded, and a fallback after a tried quote is a visible quote failure.
@@ -23,7 +24,7 @@ from src.eval_run.dto.eval_dto import (
     LocationResult,
     Resolution,
 )
-from src.evaluate.text_match import fold, split_fragments
+from src.evaluate.text_match import split_fragments, squash
 from src.vo.document_vo import DocumentChunk
 
 # One search window: the folded text and the rank at which every chunk in it is retrieved.
@@ -52,7 +53,7 @@ def _resolve_location(
         (rank, c) for rank, c in ranked if c.document_name and Path(c.document_name).stem == doc_id
     ]
 
-    fragments = [f for f in (fold(f) for f in split_fragments(location.get("evidence_quote") or "")) if f]
+    fragments = [f for f in (squash(f) for f in split_fragments(location.get("evidence_quote") or "")) if f]
     quote_attempted = bool(fragments)
     if quote_attempted:
         rank = _quote_rank(fragments, candidates)
@@ -69,13 +70,13 @@ def _resolve_location(
 
 
 def _windows(candidates: list[tuple[int, DocumentChunk]]) -> list[_Window]:
-    """Each retrieved chunk alone, plus each pair of adjacent chunks joined by one space.
+    """Each retrieved chunk alone, plus each pair of adjacent chunks joined (whitespace is ignored, so no separator).
 
     Adjacent means the same document (candidates are already one document) and
     ``reading_order`` differing by 1. A pair needs both chunks retrieved, so its rank is
     the worse (larger) of the two.
     """
-    windows: list[_Window] = [(fold(c.content or ""), rank) for rank, c in candidates]
+    windows: list[_Window] = [(squash(c.content or ""), rank) for rank, c in candidates]
     by_order: dict[int, tuple[int, DocumentChunk]] = {}
     for rank, chunk in candidates:
         # keep the better-ranked chunk if a reading_order appears twice
@@ -84,7 +85,7 @@ def _windows(candidates: list[tuple[int, DocumentChunk]]) -> list[_Window]:
     for order, (rank, chunk) in by_order.items():
         following = by_order.get(order + 1)
         if following is not None:
-            joined = f"{fold(chunk.content or '')} {fold(following[1].content or '')}"
+            joined = squash(chunk.content or "") + squash(following[1].content or "")
             windows.append((joined, max(rank, following[0])))
     return windows
 
