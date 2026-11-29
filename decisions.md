@@ -1052,6 +1052,322 @@ chunks suggest (wrong prompt or metric), scores are not in 0–1 (vectors not
 normalised), golden-set pages are missed because the answer sits on a later page of a
 multi-page chunk, or query latency becomes a problem before Increment 1 (add the index).
 
+## [2026-11-15] Eval storage: per-question results, `eval_run` linked to `index_version`
+Supersedes the `EVAL_RUN` shape in [2026-10-28] and [2026-10-29].
+**Chose:** `eval_run` is a run header only: `index_version_id`, `status_id`, `top_k`,
+`golden_hash`, `git_sha`, `doc_count`, `chunk_count`, `started_at`, `ended_at`, `error`.
+The columns `index_run_id`, `eval_record_id`, `metric_value` and `question_type_id` are
+removed. Three new tables hold the data: `question` (seeded from `golden/questions.jsonl`,
+with `question_type_id`), `eval_run_question` (one row per question per run: status, hit,
+match path, matched rank, retrieved chunks, latency, error) and `eval_run_question_metric`
+(one row per question per metric). Aggregates such as recall@5 by question type are
+computed on read with `GROUP BY`. A re-evaluation is a new `eval_run` row. The run row is
+created first as RUNNING; results are inserted in one transaction at the end, and the row
+is then set to COMPLETED or FAILURE.
+**Rejected:** keeping aggregates in `eval_run` — it hid which questions failed and the old
+`UNIQUE (index_run, record, question_type)` blocked a second eval of the same index.
+**Rejected:** one row per question per metric holding status and error — the status and
+error would repeat on every metric row.
+**Rejected:** linking to `index_run` — a run is one execution; the version is the
+configuration being compared across README rows.
+**Trade-off accepted:** averages are not stored, so every report runs a query. Retrieval
+(`/ask`) is not filtered by version, so an eval is only meaningful when the database holds
+one version and no duplicate documents; the eval service checks this before it starts
+(see the orchestration entry).
+**How we'd know this was wrong:** report queries become slow or awkward to write, the
+README numbers cannot be reproduced from a stored `eval_run`, or we need to compare two
+versions inside one database (then add version filtering to retrieval).
+
+## [2026-11-15] Eval orchestration: async HTTP calls to `/ask`, console first
+**Chose:** one service function (`run_eval`) (`src/eval_run/services/eval_service.py`). It loads the
+questions, calls `GET /retrieve/ask` through `httpx.AsyncClient` with a semaphore-bounded
+number of requests in flight, a per-request timeout and a small retry with backoff, and
+keys results by question id. Resolving and metrics are injected functions; the defaults
+are the hand-written modules in `src/evaluate/`. Results are written once, in one
+transaction, after every question has finished. A question that errors is stored as
+FAILURE and is never counted as a miss; any failed question makes the run FAILURE.
+`python -m src.eval_run.run` is the CI entry point. `POST /eval` is a thin wrapper and is
+registered only when `EVAL_ENABLED=true` (default off). Before the first request the
+service checks that every document belongs to the requested `index_version` and
+that no `source_hash` appears twice; if not, the run is FAILURE with a clear error.
+**Rejected:** calling `retrieve()` in-process — faster, but the eval would skip the HTTP
+layer that users hit; the base URL is a setting, so it can be swapped later.
+**Rejected:** fixed batches — a slow request holds up its whole batch.
+**Rejected:** an always-on `/eval` route — it triggers heavy work and database writes, and
+this repo becomes a public demo.
+**Trade-off accepted:** the eval needs a running server and embedder; `top_k` is read from
+the client's settings, because `/ask` does not report the `k` it used; the pre-flight check
+is a stopgap for retrieval that is not scoped to a version.
+**How we'd know this was wrong:** eval runs time out or overload the embedder (lower the
+concurrency), the recorded `top_k` differs from what the server used, or the pre-flight check
+fails on legitimate setups (then scope retrieval by version).
+
+## [2026-11-15] Golden doc_id mapping and evidence quotes
+**Chose:** golden `doc_id` (for example `faa-71377`) is mapped to the ingested
+`document_name` through `corpus/manifest.json`: `Path(raw_path).name`. This only works when
+each raw file is uploaded under its own file name. Evidence quotes are copied from
+`golden/candidates.jsonl` into `source_locations[i].evidence_quote` in
+`golden/questions.jsonl` by `src/eval/golden_attach_quotes.py`, which fails loudly when a
+quote does not appear on its own page.
+**Rejected:** matching on `Path(document_name).stem` — the ids differ (`dot_71377_DS1`).
+**Rejected:** reading quotes from `candidates.jsonl` at eval time — the golden file would
+depend on a drafting file.
+**Trade-off accepted:** the manifest is gitignored, so the eval needs a local corpus. Quotes
+are `...`-joined fragments, so matching is per fragment, not one substring.
+**How we'd know this was wrong:** golden documents do not resolve to a `document_name`
+(the pre-flight reports them), or the quote script reports misaligned quotes.
+
+## [2026-11-15] Resolver and metrics contract (rules are the author's to decide)
+`src/evaluate/` was planned as hand-written (CLAUDE.md guard 2; amended 2026-11-18, see
+the next entries). The eval service only fixes the
+interface, in `src/eval_run/dto/eval_dto.py`: `resolve_question(question, chunks,
+document_names) -> Resolution` in `src/evaluate/document_eval_resolver.py`, and
+`question_metrics(resolution, answer_type) -> {metric_name: value}` in
+`src/evaluate/metrics.py`. Metric names must match the seeded `eval_record` rows:
+`recall@1`, `recall@5`, `hit_rate`, `mrr`, `ndcg@10`.
+**Decided by the author (2026-11-15):**
+- **Match order:** quote first, then page fallback; the path used is recorded per
+  location, and a fallback after a tried quote is counted as a quote failure.
+- **Multi-hop:** a hit needs every required location. If some but not all locations are
+  matched, the question is stored with status `PARTIAL_SUCCESS` (not a hit, metrics scored
+  as a miss); none matched is a plain miss with status `SUCCESS` and `hit = false`.
+- **Unanswerable and ambiguous:** stored as `SKIPPED` with no metric rows and no `/ask`
+  call; they are excluded from every average.
+- **Normalisation:** whitespace collapsed, a line-break hyphen (`includ- ing`) undone, and
+  the replacement character and curly quotes mapped to `"`, as in
+  `src/eval/golden_attach_quotes.py::fold`. The stored quote is never changed.
+- **Text spanning chunks:** a quote may be found across adjacent chunks. Proposed
+  definition, to confirm: two retrieved chunks of the same document whose `reading_order`
+  differs by 1, joined with one space; the rank for such a match is the worse (larger) of
+  the two ranks, because both chunks must be retrieved.
+**Trade-off accepted:** the hyphen rule can also join a real compound written with a
+lowercase follower (`pre- and`), which can only produce a false match on a quote that
+nearly matches anyway. Page-level fallback is optimistic: any chunk touching the right
+page counts, so the quote-failure count must be read next to recall.
+**How we'd know this was wrong:** many `page_fallback` paths after tried quotes (the
+normalisation misses real differences), recall that looks high while quote failures are
+frequent, or `PARTIAL_SUCCESS` counts that are large compared with multi-hop questions
+(the golden set has only 4).
+
+## [2026-11-18] Guard 2 amended: AI-written resolver and metrics, human-owned rules
+**Chose:** at the author's explicit request, CLAUDE.md guard 2 now allows AI to implement
+`src/evaluate/document_eval_resolver.py` and `src/evaluate/metrics.py` only. The conditions
+are written into CLAUDE.md: rules and definitions are decided and logged here first, metrics
+are implemented from the definitions and verified against a library, every rule has a test,
+and aggregation, thresholds and the CI tolerance stay the author's. CLAUDE.md also gained a
+section "Resolving retrieved chunks to golden locations" with the eight resolution rules.
+(Trimmed 2026-11-29: CLAUDE.md now keeps three never-relax rules there and points to this
+log for the rest; the full rules are in the entries dated 2026-11-15 and 2026-11-18.)
+**Rejected:** keeping the module hand-written (the author asked to delegate it); loosening
+guard 2 for all of `src/evaluate/` (too broad for the one place the project's numbers come from).
+**Trade-off accepted:** the author no longer derives the code by hand, so the protection against
+silently wrong metrics now rests on the library cross-check, the tests and the sanity run,
+not on the author having written the formulas.
+**How we'd know this was wrong:** a cross-check disagreement that was waved away; a metric the
+author cannot explain from the definitions below; or the sanity run showing `page_fallback`
+after a tried quote.
+
+## [2026-11-18] Metric definitions and library cross-check (drafted by AI, author to confirm)
+All metrics are per question and averaged by the eval service. `matched_rank` is the rank at
+which every required location is covered, the largest of the per-location ranks.
+- `hit_rate` = 1 if every location matched in the retrieved set, else 0.
+- `recall@k` (k = 1, 5) = 1 if every location matched within the top k, else 0. Binary,
+  all-or-none, because a multi-hop question is answered only if all its locations are found.
+- `mrr` = 1 / `matched_rank` on a hit, 0 on a miss (all locations covered, not the first one).
+- `ndcg@10`: binary relevance, gain 1 / log2(rank + 1). Relevant items are the distinct ranks
+  at which a location matched (one chunk covering two locations is one item). The ideal list
+  has `matched ranks + unmatched locations` items, so a location that never appears costs
+  score; ranks beyond 10 count in the ideal but not in the DCG.
+**Cross-check:** `tests/evaluate/metrics_test.py` compares against `ranx` 0.3.21 (dev
+dependency) on 19 ranked cases, scored in one batch. NDCG@10 agrees exactly on all 19,
+including unmatched locations and ranks beyond 10. For single-location questions every
+metric agrees exactly (recall@1, recall@5, hit rate, MRR, NDCG).
+**Documented disagreement, by design:** for questions with several locations, ranx's recall,
+hit rate and MRR count any relevant document (fractional recall, first relevant rank); ours are
+all-or-none. The test asserts the exact relationship: ours is 1 only when ranx's recall is 1.
+**Trade-off accepted:** a partial multi-hop scores 0 on recall, hit rate and MRR but a nonzero
+NDCG, so the NDCG average is more generous than recall on multi-hop questions (the golden
+set has only 4). Matches are counted once per location, so extra relevant chunks for the same
+location are ignored.
+**Resolver rules confirmed in code:** adjacency is the same document with `reading_order`
+differing by 1, joined by one space, ranked at the worse of the two; each fragment of a
+stitched quote may be found in any window, and the location's rank is the worst of the
+fragments' best ranks; the page path uses every page in `region` (the chunk's own `page` only
+when there is no region); a golden `doc_id` with no document name raises, so the service records
+FAILURE, not a miss. Normalisation is the shared `fold` in `src/eval/golden_attach_quotes.py`,
+so the quote check at attach time and at resolve time cannot drift.
+**Sanity run** (`tests/evaluate/golden_sanity_test.py`, needs the corpus files): each of the 80
+answerable golden questions fed its own evidence pages resolves as a hit, all 84 locations on the
+quote path. Corrupting the quotes sends all 84 to the page fallback, so the check is not vacuous.
+**How we'd know this was wrong:** README recall that moves when only the golden file's quote
+text changes; an NDCG above 1 or a metric outside 0-1; or many tried-then-fallback locations
+once real retrieval runs.
+
+## [2026-11-29] Golden doc_id is the ingested file stem
+Supersedes the doc_id mapping in [2026-11-15] "Golden doc_id mapping and evidence quotes".
+**Chose:** a document's `doc_id` is the stem of its file name (`dot_71377_DS1`,
+`RCMN-15V619-2131`). Ingest already derives `doc_id = Path(document_name).stem`, so the
+golden set, `corpus/manifest.json` and the page catalog now use that same value, and the
+resolver compares `Path(chunk.document_name).stem` to the golden `doc_id` directly. There is
+no mapping step, no manifest lookup at eval time, and no per-source id rule. The old ids
+(`faa-71377`, `nhtsa-rcmn-15v619-2131`) are rewritten once by
+`src/eval/golden_rename_doc_ids.py` in `golden/questions.jsonl`, `golden/candidates.jsonl`
+and `corpus/manifest.json`, and the page catalog is rebuilt. `rebuild_manifest.py` now
+treats every folder under `corpus/raw/` as a source and takes `source` from the folder name.
+**Rejected:** keeping `faa-<record id>` / `nhtsa-<slug>` ids and mapping them to file names
+through the manifest — the mapping had no source of truth in the golden data, depended on
+files being ingested under their raw names, and needed per-source rules (and licence rules).
+**Rejected:** storing the golden `doc_id` on `document` at ingest — cleaner in theory, but it
+needs an ingest, schema and retrieval change and a re-ingest for no gain over the stem.
+**Trade-off accepted:** ground truth is tied to file names, so renaming a raw file silently
+breaks its questions (`corpus/raw/` is never edited in place, which is the protection). Two
+files with the same stem in different folders would collide; the rename script and the
+rebuild fail on that. `fetch_corpus.py` still keys its resume check on the old scheme
+(`faa-<record id>`), so re-running it against the renamed manifest would re-download; align
+it before the next fetch.
+**How we'd know this was wrong:** a golden doc_id that matches no ingested document (the
+pre-flight warning lists them), a rename of a raw file, or the same stem appearing in two
+folders.
+
+## [2026-11-29] One-time scripts move to src/utils/script; text helpers move to src/evaluate
+**Chose:** one-off scripts that have done their job live under `src/utils/script/<area>/`
+(`eval`, `ingest`, `embed`) instead of next to library code. Moved now: `golden_attach_quotes`,
+`golden_rename_doc_ids` and `golden_render_adhoc` to `src/utils/script/eval/`, and
+`rebuild_manifest` to `src/utils/script/ingest/` (it recovers the corpus manifest). They run
+as `python -m src.utils.script.eval.<name>`. The text-matching helpers the resolver needs
+(`normalize_ws`, `split_fragments`, `fold`) were defined inside `golden_attach_quotes.py`; they
+now live in `src/evaluate/text_match.py`, and both the resolver and the scripts import them.
+The author asked for this module explicitly (CLAUDE.md guard 2 allows other modules in
+`src/evaluate/` only on request). The other golden tools in `src/eval/` and `fetch_corpus.py`
+stay where they are, because the author may still add questions and corpus documents.
+**Rejected:** moving every golden and corpus tool — the author may still need them.
+**Rejected:** leaving the helpers in a script and importing them from the resolver — app code
+depended on a file that is supposed to be disposable.
+**Rejected:** a repo-root `utils/script/` — outside the package, so scripts could not share
+imports with `src` without path changes.
+**Trade-off accepted:** the sanity test now reads the quotes already stored in
+`golden/questions.jsonl` instead of re-attaching them, so it no longer exercises the attach
+script; the script has its own tests. Old log entries still show the old script paths.
+**How we'd know this was wrong:** a moved script is still needed regularly (move it back to a
+normal tool), or `src/utils/script/` collects scripts that nobody reruns and nobody deletes.
+
+## [2026-11-29] Remove ingested documents by deactivating them (soft delete)
+**Chose:** `src/utils/script/sql/del_document.py` sets `active = false` (and `modified_date`,
+`modified_by`) on the matching `document` rows and on their `document_chunk` and
+`document_confidence` rows, in one transaction; no row is deleted. Every query that reads
+documents filters on `active`: the vector search (`c.active AND d.active`) and the eval
+pre-flight (document, chunk and duplicate-hash counts and the ingested document names). The
+script is a dry run that prints the target database and the counts unless `--yes` is passed,
+can be limited with repeatable `--document-name` (a bound parameter), and only touches rows
+that are still active. It prints the active counts before and after. Only `document`,
+`document_chunk` and `document_confidence` are updated; `index_version`, `index_run`, the
+catalog tables, `question` and every `eval_*` table are not touched, so a re-ingest creates new `document` rows under the existing index version and past eval results
+stay. Restoring is a plain `UPDATE ... SET active = true` (no restore option yet).
+**Rejected:** hard delete (`DELETE FROM document`, with `document_chunk` and
+`document_confidence` removed by `ON DELETE CASCADE`) — written and checked first, but the
+rows and their embeddings are expensive to recreate and the author wants them kept. It also
+leaves old `eval_run_question.retrieved` chunk ids pointing at rows that no longer exist.
+**Rejected:** deactivating only `document` — chunks would stay `active` in a table that is
+queried directly by future code. **Rejected:** `TRUNCATE ... CASCADE` — it would also empty
+tables that reference `document` in the future without saying so. **Rejected:** resetting the
+schema through alembic — it wipes the index and eval history the author wants to keep.
+**Trade-off accepted:** an inactive document still occupies `UNIQUE (index_run_id,
+source_hash)` and its vectors stay in the table and any vector index, so the table does not
+shrink and an approximate index can return inactive neighbours that the filter then drops
+(fewer than `top_k` results). Any new query on these tables must remember the `active`
+filter; a missed one silently resurrects deleted data. `index_run.doc_count` and
+`chunk_count` are not updated, so they describe what was ingested at the time.
+**How we'd know this was wrong:** a deactivated document still shows up in `/ask` results or
+in an eval pre-flight count, a result list shorter than `top_k` after many deactivations, a
+new reader of `document` / `document_chunk` without the filter, or deactivation happening
+while an eval is running.
+
+## [2026-11-29] One active copy of a document per index version, and a bulk loader
+**Chose:** `document` gets an `index_version_id` column (NOT NULL, foreign key to
+`index_version`, filled from the run's version at insert; the migration back-fills it from
+`index_run`). Two partial unique indexes allow only one **active** row per version for the
+same file and the same content: `UNIQUE (index_version_id, document_name) WHERE active` and
+`UNIQUE (index_version_id, source_hash) WHERE active`. Deactivated documents are exempt, so a
+document can be deactivated and ingested again, and the same file can be ingested under a new
+index version. The ingest service rejects a duplicate file name with HTTP 409 **before**
+converting (it resolves the version, then checks `document_exists`), and maps a
+`UniqueViolation` at insert (a race, or the same content under another name) to the same 409.
+The migration refuses to run, with a message, if active duplicates already exist. A bulk loader,
+`src/utils/script/ingest/ingest_corpus.py`, uploads every PDF under `corpus/raw/*/` to `/ingest`
+one at a time, treats 409 as "already ingested" and skips it, so a rerun resumes.
+**Rejected:** a unique constraint through `index_run` only — a run is one execution, and every
+ingest creates a new run, so it could never catch the same file twice. **Rejected:** a plain
+(non-partial) unique constraint — it would block ingesting again after a soft delete.
+**Rejected:** checking duplicates only in the loader script — the endpoint is the thing that must
+not accept duplicates. **Rejected:** loading several documents at once — a 4 GB GPU holds one
+Docling conversion at a time.
+**Trade-off accepted:** `index_version_id` on `document` is a copy of what `index_run` already
+says, so the two must agree (it is set in one place, at insert). The same content under a
+different name in one version is also refused, which matches the eval pre-flight rule. The early
+check resolves the index version a second time (idempotent, one query). A 409 on a rerun costs a
+request, not a conversion.
+**How we'd know this was wrong:** a legitimate second copy is refused (two files with identical
+bytes that both belong), the back-fill disagrees with `index_run` for old rows, or the loader's
+skip hides a document that actually failed to ingest the first time (it would be reported as
+409 only when an active row exists, so check the final active count against the file count).
+
+## [2026-11-29] OCR backend is a setting (`DOCLING_OCR_CPU_ONLY` stays separate)
+**Chose:** a new setting `DOCLING_OCR_BACKEND` (default `onnxruntime`, which is Docling's own
+default, so nothing changes until it is set) is passed to `RapidOcrOptions(backend=...)` and is
+recorded in the parser config of the index version as `ocr_backend`. Allowed values are the ones
+Docling accepts: `onnxruntime`, `torch`, `openvino`, `paddle`; anything else raises a `ValueError`
+at load time. It only applies when RapidOCR is used (`DOCLING_IS_TESSERACT=false`); Tesseract
+ignores it. Setting `torch` lets RapidOCR run on the GPU the container already exposes, because
+the layout and table models use torch and `AcceleratorDevice.AUTO` already.
+**Rejected:** installing `onnxruntime-gpu` — it needs matching CUDA and cuDNN libraries, and the
+container's torch is a CUDA 13.2 build. **Rejected:** hard-coding `torch` — it is untested on this
+corpus and may download extra OCR models, so the choice stays explicit. **Rejected:** folding it
+into `DOCLING_OCR_CPU_ONLY` — that flag moves every Docling model to the CPU, not just OCR.
+**Trade-off accepted:** OCR output can differ slightly between backends, so the value is part of
+the index version's recorded config; `INDEX_VERSION_ID` is fixed in `.env`, so the label does not
+change, but the stored config of a new version will list the backend. The default leaves the
+"CUDAExecutionProvider is not in available providers" warnings in place.
+**How we'd know this was wrong:** `torch` is slower than `onnxruntime` on real files, the first
+document fails while downloading OCR models, GPU memory runs out beside the layout models on the
+4 GB card, or chunk text differs enough between backends to move recall.
+
+## [2026-11-29] Docling batch sizes are settings (layout, table, OCR)
+**Chose:** three settings read from `.env` through `settings.py`: `DOCLING_LAYOUT_BATCH_SIZE`,
+`DOCLING_TABLE_BATCH_SIZE` and `DOCLING_OCR_BATCH_SIZE`, each an integer of at least 1, default
+4 (the value Docling 2.150.1 already uses, so nothing changes until `.env` sets another number).
+They are applied to `pipeline_options.layout_batch_size`, `table_batch_size` and
+`ocr_batch_size` in the standard (non-VLM) pipeline, and a value below 1 raises a `ValueError`
+when the converter is configured. They are **not** recorded in the index version's parser config.
+**Rejected:** hard-coding 4 in the converter — the right number depends on the GPU memory (4 GB
+here) and would need a code change to tune. **Rejected:** recording them in the parser config —
+they change speed and memory, not the extracted text, and a recorded value would give every
+tuning run a new derived index version label when `INDEX_VERSION_ID` is not fixed.
+**Trade-off accepted:** a larger batch is faster per page but uses more VRAM, so a too-large value
+can fail on the 4 GB card with an out-of-memory error; a batch size is not part of what the index
+version says, so two runs with different values look identical in the database.
+**How we'd know this was wrong:** out-of-memory errors on large documents after raising a value,
+a time per page that does not improve when a value is raised, or output text that differs between
+batch sizes (then the value would belong in the parser config).
+
+## [2026-11-29] Rename DOCLING_OCR_CPU_ONLY to DOCLING_CPU_ONLY
+**Chose:** the flag is now `DOCLING_CPU_ONLY` (Python `DOCLING_CPU_ONLY`, converter argument
+`cpu_only`, recorded in the index parser config as `cpu_only`). It always did more than its old name
+said: it sets `AcceleratorOptions(device=CPU)` for the whole standard pipeline, so the layout model,
+the table-structure model and OCR all leave the GPU (measured: peak GPU memory 657 MB with the flag
+off, 0 MB with it on). The old name `DOCLING_OCR_CPU_ONLY` is still read when the new one is not
+set, and the converter logs a warning that names the new setting, so an existing `.env` keeps its
+meaning instead of silently turning the GPU back on.
+**Rejected:** a hard rename with no fallback — an old `.env` value of `true` would be ignored and
+the GPU would be used without any message. **Rejected:** keeping the old name — it made people
+read "OCR only" and expect the layout and table models to stay on the GPU.
+**Trade-off accepted:** two names exist until the old one is removed; the parser config key changed
+from `ocr_cpu_only` to `cpu_only`, so a version label derived from the configs (only when
+`INDEX_VERSION_ID` is unset) changes once, and index versions already stored keep the old key.
+Earlier log entries still use the old name.
+**How we'd know this was wrong:** the deprecation warning is still appearing long after the `.env`
+files were updated (remove the fallback), or someone sets both names to different values (the new
+name wins, and that is the case the test pins).
+
 ## Debug drill
 
 

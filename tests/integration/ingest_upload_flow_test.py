@@ -97,3 +97,34 @@ def test_database_failure_is_a_500_and_leaves_the_run_marked_failed(
 
     assert response.status_code == 500
     assert calls["finish_status"] == STATUS_FAILURE
+
+
+@pytest.mark.usefixtures("ingest_pipeline")
+def test_duplicate_file_is_a_409_and_nothing_is_converted(
+    client: TestClient, calls: dict[str, Any]
+) -> None:
+    calls["exists"] = True  # an active copy is already ingested under the version
+
+    response = _upload(client, PDF, {"filename": "a.pdf"})
+
+    assert response.status_code == 409
+    assert "already ingested" in response.json()["detail"]
+    assert "stream_name" not in calls  # the slow conversion never ran
+    assert "run_inserted" not in calls  # and no index run was opened
+
+
+@pytest.mark.usefixtures("ingest_pipeline")
+def test_unique_violation_at_insert_is_a_409_and_the_run_is_marked_failed(
+    client: TestClient, calls: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import psycopg.errors
+
+    def duplicate(doc: Any, document_source: str, created_by: str) -> Any:
+        raise psycopg.errors.UniqueViolation("uq_document_version_hash_active")
+
+    monkeypatch.setattr(svc, "insert_document", duplicate)
+
+    response = _upload(client, PDF, {"filename": "a.pdf"})
+
+    assert response.status_code == 409
+    assert calls["finish_status"] == STATUS_FAILURE

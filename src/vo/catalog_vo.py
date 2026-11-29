@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-
 STATUS_SUCCESS = "SUCCESS"
 STATUS_PARTIAL_SUCCESS = "PARTIAL_SUCCESS"
 STATUS_FAILURE = "FAILURE"
 STATUS_RUNNING = "RUNNING"
 STATUS_COMPLETED = "COMPLETED"
+STATUS_SKIPPED = "SKIPPED"
 
 
 @dataclass

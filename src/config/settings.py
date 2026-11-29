@@ -45,11 +45,22 @@ DOCLING_DO_OCR: bool = os.getenv("DOCLING_DO_OCR", "true") == "true"
 DOCLING_DO_TABLE_STRUCTURE: bool = os.getenv("DOCLING_DO_TABLE_STRUCTURE", "true") == "true"
 DOCLING_DO_CELL_MATCHING: bool = os.getenv("DOCLING_DO_CELL_MATCHING", "true") == "true"
 DOCLING_IS_TESSERACT: bool = os.getenv("DOCLING_IS_TESSERACT", "false") == "true"
-DOCLING_OCR_CPU_ONLY: bool = os.getenv("DOCLING_OCR_CPU_ONLY", "false") == "true"
+DOCLING_CPU_ONLY_FROM_OLD_NAME: bool = (
+    os.getenv("DOCLING_CPU_ONLY") is None and os.getenv("DOCLING_OCR_CPU_ONLY") is not None
+)
+DOCLING_CPU_ONLY: bool = (
+    os.getenv("DOCLING_CPU_ONLY", os.getenv("DOCLING_OCR_CPU_ONLY", "false")) == "true"
+)
+# RapidOCR runtime: onnxruntime (default), torch (uses the GPU), openvino or paddle.
+DOCLING_OCR_BACKEND: str = os.getenv("DOCLING_OCR_BACKEND", "onnxruntime")
 DOCLING_DO_HEADING_HIERARCHY: bool = (
     os.getenv("DOCLING_DO_HEADING_HIERARCHY", "true") == "true"
 )
 DOCLING_PDF_BACKEND: str = os.getenv("DOCLING_PDF_BACKEND", "pypdfium2")
+# Docling pipeline batch sizes (speed vs GPU memory); not part of the index version.
+DOCLING_LAYOUT_BATCH_SIZE: int = int(os.getenv("DOCLING_LAYOUT_BATCH_SIZE", "4"))
+DOCLING_TABLE_BATCH_SIZE: int = int(os.getenv("DOCLING_TABLE_BATCH_SIZE", "4"))
+DOCLING_OCR_BATCH_SIZE: int = int(os.getenv("DOCLING_OCR_BATCH_SIZE", "4"))
 
 # Database configuration
 POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
@@ -74,6 +85,15 @@ INDEX_VERSION_ID: str | None = os.getenv("INDEX_VERSION_ID") or None
 
 # Retrieval configuration
 RETRIEVE_TOP_K: int = int(os.getenv("RETRIEVE_TOP_K", "20"))
+
+# Eval configuration
+EVAL_ENABLED: bool = os.getenv("EVAL_ENABLED", "false") == "true"
+EVAL_BASE_URL: str = os.getenv("EVAL_BASE_URL", "http://localhost:8000").rstrip("/")
+EVAL_CONCURRENCY: int = int(os.getenv("EVAL_CONCURRENCY", "8"))
+EVAL_REQUEST_TIMEOUT_S: float = float(os.getenv("EVAL_REQUEST_TIMEOUT_S", "60"))
+EVAL_MAX_RETRIES: int = int(os.getenv("EVAL_MAX_RETRIES", "2"))
+EVAL_OUTPUT_DIR: str = os.getenv("EVAL_OUTPUT_DIR", "logs/eval")
+GOLDEN_QUESTIONS_PATH: str = os.getenv("GOLDEN_QUESTIONS_PATH", "golden/questions.jsonl")
 
 API_TITLE: str = os.getenv("API_TITLE", "Doc-Intel-APPlication")
 API_VERSION: str = os.getenv("API_VERSION", "0.1.0")

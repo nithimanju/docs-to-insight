@@ -57,6 +57,23 @@ def _source_name(source: str | DocumentStream) -> str:
     return source.name if isinstance(source, DocumentStream) else source
 
 
+OCR_BACKENDS: tuple[str, ...] = ("onnxruntime", "torch", "openvino", "paddle")
+
+
+def _resolve_ocr_backend(name: str) -> str:
+    """Validate ``DOCLING_OCR_BACKEND`` against the runtimes Docling's RapidOCR accepts."""
+    if name not in OCR_BACKENDS:
+        raise ValueError(f"Unknown DOCLING_OCR_BACKEND={name!r}; use one of {', '.join(OCR_BACKENDS)}")
+    return name
+
+
+def _resolve_batch_size(setting_name: str, value: int) -> int:
+    """A Docling batch size must be a whole number of at least 1."""
+    if value < 1:
+        raise ValueError(f"{setting_name} must be at least 1, got {value}")
+    return value
+
+
 def _resolve_pdf_backend(name: str) -> Any:
     key = name.strip().lower()
     if key in {"pypdfium2", "pypdfium"}:
@@ -79,20 +96,41 @@ def load_docling_config() -> DoclingConvertConfig:
         )
         return DoclingConvertConfig(is_vlm=True, modes=None, vlm_preset=preset)
 
+    if settings.DOCLING_CPU_ONLY_FROM_OLD_NAME:
+        logger.warning(
+            "DOCLING_OCR_CPU_ONLY is deprecated and moves every Docling model to the CPU; "
+            "rename it to DOCLING_CPU_ONLY in .env"
+        )
     modes = get_default_modes(
         do_ocr=settings.DOCLING_DO_OCR,
         do_table_structure=settings.DOCLING_DO_TABLE_STRUCTURE,
         do_cell_matching=settings.DOCLING_DO_CELL_MATCHING,
         isTesseract=settings.DOCLING_IS_TESSERACT,
-        is_ocr_cpu_only=settings.DOCLING_OCR_CPU_ONLY,
+        cpu_only=settings.DOCLING_CPU_ONLY,
+        ocr_backend=_resolve_ocr_backend(settings.DOCLING_OCR_BACKEND),
+        layout_batch_size=_resolve_batch_size(
+            "DOCLING_LAYOUT_BATCH_SIZE", settings.DOCLING_LAYOUT_BATCH_SIZE
+        ),
+        table_batch_size=_resolve_batch_size(
+            "DOCLING_TABLE_BATCH_SIZE", settings.DOCLING_TABLE_BATCH_SIZE
+        ),
+        ocr_batch_size=_resolve_batch_size(
+            "DOCLING_OCR_BATCH_SIZE", settings.DOCLING_OCR_BATCH_SIZE
+        ),
         backend=_resolve_pdf_backend(settings.DOCLING_PDF_BACKEND),
         do_heading_hierarchy=settings.DOCLING_DO_HEADING_HIERARCHY,
     )
     logger.info(
         "Docling config: standard pipeline "
-        "(ocr=%s tesseract=%s tables=%s heading_hierarchy=%s backend=%s)",
+        "(cpu_only=%s ocr=%s tesseract=%s ocr_backend=%s batch layout/table/ocr=%s/%s/%s "
+        "tables=%s heading_hierarchy=%s backend=%s)",
+        settings.DOCLING_CPU_ONLY,
         settings.DOCLING_DO_OCR,
         settings.DOCLING_IS_TESSERACT,
+        settings.DOCLING_OCR_BACKEND,
+        settings.DOCLING_LAYOUT_BATCH_SIZE,
+        settings.DOCLING_TABLE_BATCH_SIZE,
+        settings.DOCLING_OCR_BATCH_SIZE,
         settings.DOCLING_DO_TABLE_STRUCTURE,
         settings.DOCLING_DO_HEADING_HIERARCHY,
         settings.DOCLING_PDF_BACKEND,
@@ -196,7 +234,11 @@ def get_default_modes(
     do_table_structure: bool = True,
     do_cell_matching: bool = True,
     isTesseract: bool = True,
-    is_ocr_cpu_only: bool = False,
+    cpu_only: bool = False,
+    ocr_backend: str = "onnxruntime",
+    layout_batch_size: int = 4,
+    table_batch_size: int = 4,
+    ocr_batch_size: int = 4,
     backend: Any = PyPdfiumDocumentBackend,
     do_heading_hierarchy: bool = True,
 ) -> dict[Any, Any]:
@@ -207,15 +249,19 @@ def get_default_modes(
         do_cell_matching=do_cell_matching
     )
     pipeline_options.generate_parsed_pages = True
+    pipeline_options.layout_batch_size = layout_batch_size
+    pipeline_options.table_batch_size = table_batch_size
+    pipeline_options.ocr_batch_size = ocr_batch_size
     pipeline_options.heading_hierarchy_options = HeadingHierarchyOptions(
         enabled=do_heading_hierarchy
     )
     if isTesseract:
         pipeline_options.ocr_options = TesseractCliOcrOptions(lang=["eng"])
     else:
-        pipeline_options.ocr_options = RapidOcrOptions()
+        pipeline_options.ocr_options = RapidOcrOptions(backend=ocr_backend)
 
-    device = AcceleratorDevice.CPU if is_ocr_cpu_only else AcceleratorDevice.AUTO
+    # One device for the whole pipeline: layout, table structure and OCR all follow it.
+    device = AcceleratorDevice.CPU if cpu_only else AcceleratorDevice.AUTO
     pipeline_options.accelerator_options = AcceleratorOptions(device=device)
 
     return {

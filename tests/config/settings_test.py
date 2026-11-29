@@ -87,3 +87,34 @@ class TestScalarSettings:
         monkeypatch.delenv("EMBEDDING_MODEL_NAME", raising=False)
         settings = reload_settings()
         assert settings.EMBEDDING_MODEL_NAME == "google/embeddinggemma-300m"
+
+
+class TestCpuOnlyFlag:
+    @pytest.fixture(autouse=True)
+    def _clean_env(self, monkeypatch):
+        monkeypatch.delenv("DOCLING_CPU_ONLY", raising=False)
+        monkeypatch.delenv("DOCLING_OCR_CPU_ONLY", raising=False)
+
+    def test_default_is_false_and_not_from_the_old_name(self, reload_settings):
+        settings = reload_settings()
+        assert settings.DOCLING_CPU_ONLY is False
+        assert settings.DOCLING_CPU_ONLY_FROM_OLD_NAME is False
+
+    def test_new_name_is_read(self, monkeypatch, reload_settings):
+        monkeypatch.setenv("DOCLING_CPU_ONLY", "true")
+        settings = reload_settings()
+        assert settings.DOCLING_CPU_ONLY is True
+        assert settings.DOCLING_CPU_ONLY_FROM_OLD_NAME is False
+
+    def test_old_name_still_works_and_is_flagged(self, monkeypatch, reload_settings):
+        monkeypatch.setenv("DOCLING_OCR_CPU_ONLY", "true")
+        settings = reload_settings()
+        assert settings.DOCLING_CPU_ONLY is True
+        assert settings.DOCLING_CPU_ONLY_FROM_OLD_NAME is True
+
+    def test_new_name_wins_when_both_are_set(self, monkeypatch, reload_settings):
+        monkeypatch.setenv("DOCLING_CPU_ONLY", "false")
+        monkeypatch.setenv("DOCLING_OCR_CPU_ONLY", "true")
+        settings = reload_settings()
+        assert settings.DOCLING_CPU_ONLY is False
+        assert settings.DOCLING_CPU_ONLY_FROM_OLD_NAME is False

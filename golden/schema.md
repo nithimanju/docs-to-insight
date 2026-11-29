@@ -22,6 +22,16 @@ be checked against without re-reading either.
 - `source_locations` is a list because `multi_hop` questions require 2+
   locations, one per fact the question combines. Every other `answer_type`
   has exactly one.
+- `doc_id` is the stem of the document's file name (`dot_71377_DS1` for
+  `corpus/raw/faa/dot_71377_DS1.pdf`), the same value ingest uses, so the resolver matches a
+  chunk to a golden document with no lookup. Renaming a raw file breaks its questions; see
+  `decisions.md` [2026-11-29].
+- Each `source_locations` entry may also carry `evidence_quote`: a string copied
+  from the source page, with `...` between stitched fragments. The eval resolver
+  matches it against retrieved chunk text first and falls back to `(doc_id, page)`.
+  It is added by `python -m src.utils.script.eval.golden_attach_quotes` and every fragment is
+  verified to appear on its own page. Questions with no quote (unanswerable and
+  some ambiguous) are matched on page only.
 - `source_locations` is always a **document location** (`doc_id` + `page` +
   a human-readable `region`), never a chunk ID. Chunking changes in
   Increment 1; this must survive that change. See the `decisions.md` entry

@@ -22,6 +22,8 @@ import json
 import re
 from pathlib import Path
 
+from src.evaluate.text_match import normalize_ws
+
 LOCATION_LEAK_RE = re.compile(
     r"\b(table\s*\d|figure\s*\d|section\s*\d|paragraph\s*\d|page\s*\d|"
     r"on this page|according to (?:the|this)|as shown (?:in|on)|"
@@ -30,10 +32,6 @@ LOCATION_LEAK_RE = re.compile(
 )
 
 NEAR_DUPLICATE_THRESHOLD = 0.88
-
-
-def normalize_ws(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
 
 
 def load_page_text_index(catalog_path: Path) -> dict[tuple[str, int], str]:

@@ -1,18 +1,9 @@
 # doc-intel — Project Rules
 
-A public document-intelligence system built to demonstrate production GenAI
-engineering: retrieval, agents, evaluation, security, and deployment.
-
 **This file is binding. Follow it over general convenience.**
 
----
-
-## Project thesis
-
-Evaluation is built **before** the system. Every improvement must carry a
-measured delta against a recorded baseline. The deliverable is not "a RAG
-system" — it is a sequence of measured improvements with the numbers to prove
-them.
+Evaluation is built **before** the system: every improvement must carry a measured
+delta against a recorded baseline.
 
 ## Build order (do not reorder)
 
@@ -46,123 +37,71 @@ written. Required fields:
 If asked to implement something that has no decision entry, **stop and ask for
 the decision first.** Do not infer it.
 
-### 2. Hand-written evaluation logic
+### 2. Evaluation logic: rules decided by the human, verified against a library
 
-`src/evaluate/` is written by the human, not generated. Metrics (recall@k,
-precision@k, MRR, NDCG, hit rate) are implemented from the definitions, then
-verified against a library, and any disagreement is reconciled and documented.
+`src/evaluate/` holds the chunk-to-golden resolver and the per-question metrics. AI
+may implement or modify `document_eval_resolver.py` and `metrics.py` only (exception
+recorded in `decisions.md` 2026-11-18). Do not write any other module there unless the
+author explicitly asks. Conditions:
 
-Do not generate this module. If asked to, remind the author of this rule.
+- The author decides and logs every rule and metric definition in `decisions.md`
+  first. The code implements the log; it does not invent rules.
+- Metrics are implemented from the definitions, then verified against a library.
+  Disagreements are reconciled and documented in `decisions.md`.
+- Every rule has a test. Aggregation, thresholds and the CI tolerance are the
+  author's decisions, not AI inference.
 
 ### 3. No-AI debug drill
 
 Once per increment the author breaks something deliberately and fixes it without
-AI help. Record it in `decisions.md` under a `## Debug drill` heading.
+AI help, then records it in `decisions.md` under `## Debug drill`. Do not help with
+the drill and do not write its entry.
 
 ---
 
 ## Golden set rules
 
-Ground truth lives in `golden/questions.jsonl`. These rules exist because
-violating them silently invalidates every number downstream.
+Ground truth lives in `golden/questions.jsonl`. Violating these silently invalidates
+every number downstream. Before changing `golden/`, read `golden/schema.md` (schema,
+the five rules, target distribution). The two that matter most:
 
-1. **Ground truth is a document location, never a chunk id.** Record
-   `{doc_id, page, region}`. Chunking changes in Increment 1; ground truth must
-   survive it.
-2. **Never generate a question and its answer from the same chunk.** That makes
-   "correct retrieval = source chunk" true by construction and the eval set then
-   measures the chunker against itself. AI may draft candidate questions from
-   full pages; answers are verified by the human against the source.
-3. **Every question must require the corpus.** Run each candidate against a
-   no-context model. If it answers correctly, the question tests nothing — cut
-   it or make it more specific.
-4. **15% of questions must be unanswerable.** This is the only check on
-   hallucination. A system that scores well on answerable questions and invents
-   the rest is worse than useless.
-5. **Answers must be specific verifiable values**, not summaries or opinions.
+1. **Ground truth is a document location, never a chunk id** (`{doc_id, page, region}`).
+   Chunking changes in Increment 1; ground truth must survive it.
+2. **Never generate a question and its answer from the same chunk.** AI may draft
+   candidates from full pages; the human verifies every answer against the source.
 
-Target distribution across ~70 questions:
+## Resolving retrieved chunks to golden locations
 
-| Type | Share |
-|---|---|
-| single_fact | 35% |
-| multi_hop | 25% |
-| table_numeric | 20% |
-| unanswerable | 15% |
-| ambiguous | 5% |
+The rules are in `decisions.md` (2026-11-15 and 2026-11-18). Never relax these:
 
-Schema:
-
-```json
-{
-  "id": "q001",
-  "question": "...",
-  "answer": "...",
-  "answer_type": "single_fact|multi_hop|table_numeric|unanswerable|ambiguous",
-  "source_locations": [{"doc_id": "...", "page": 14, "region": "table 3, row 2"}],
-  "requires_corpus": true,
-  "notes": "why this question exists"
-}
-```
-
----
+- **Quote first, page fallback, and record the path used.** A fallback after a tried
+  quote is a quote failure that must stay visible. Never degrade silently.
+- **A failed question is never a miss.** It is stored as `FAILURE`, left out of
+  averages, and fails the run. Skipped question types never enter an average.
+- **Before trusting any number**, run the sanity check: every golden question, given
+  its own evidence page as the only chunk, must resolve on the quote path.
 
 ## Corpus rules
 
-- Minimum 200 documents. Retrieval problems are invisible below ~100.
-- Every document recorded in `corpus/manifest.json` with: `doc_id`,
-  `source_url`, `retrieved_at`, `licence`, `page_count`, `sha256`, `description`.
 - **Only publicly redistributable documents.** This repo becomes a public demo.
   US federal government works are public domain. Manufacturer documents hosted
-  by a government agency are NOT — see `docs/corpus-requirements.md`.
+  by a government agency are NOT; see `docs/corpus-requirements.md`.
 - `corpus/raw/` holds untouched source files. Never edit in place.
-
----
-
-## Repository layout
-
-```
-doc-intel/
-  CLAUDE.md
-  decisions.md
-  docs/
-  corpus/
-    manifest.json
-    raw/
-  golden/
-    questions.jsonl
-    schema.md
-  src/
-    corpus/          # fetch + corpus tooling
-    eval/            # golden-set tooling
-    retrieve/
-    evaluate/        # human-written metrics harness
-  tests/
-  .github/workflows/
-  README.md
-```
+- Every document is recorded in `corpus/manifest.json` (fields and the 200-document
+  minimum: `docs/corpus-requirements.md`).
 
 ---
 
 ## README requirements
 
-`README.md` must always carry a results table with dates, so the measured
-progression is visible to anyone who opens the repo:
-
-| Date | Config | recall@1 | recall@5 | MRR | NDCG@10 | Notes |
-|---|---|---|---|---|---|---|
-
-Never remove a row. The progression is the point.
-
----
+`README.md` must always carry a dated results table (config, recall@1, recall@5,
+MRR, NDCG@10, notes). Never remove a row.
 
 ## CI
 
 `.github/workflows/` runs the eval harness on every push and fails on
 regression beyond a stated tolerance. The tolerance value must have a
 `decisions.md` entry explaining how it was chosen.
-
----
 
 ## Conventions
 
