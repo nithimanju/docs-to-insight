@@ -1417,6 +1417,53 @@ technique is measured (re-baseline first, never compare across a changed index),
 cannot be reproduced from stored run 13 on a clean checkout, or the sanity run starts showing
 `page_fallback`.
 
+## [2026-11-30] HNSW index parameters and query setting
+DRAFT for the author to review. Builds on the HNSW-over-IVFFlat choice above and the
+"exact scan, no vector index yet" trade-off in [2026-11-15].
+**Chose:** one partial HNSW index on `document_chunk.embedding_vector` `WHERE active`, with
+`vector_cosine_ops` (matches the `<=>` query), the pgvector defaults `m = 16` and
+`ef_construction = 64`, and `hnsw.ef_search = 40` set per query session (it must be at least
+`top_k`, which is 20). Created by an Alembic migration after the bulk load, on a frozen corpus
+of 236 documents and 9,483 chunks. `hnsw.iterative_scan` stays off to begin with. Partial
+because the search query already filters `c.active`, and a soft-deleted document also
+deactivates its chunks in the same transaction ([2026-11-29]), so inactive chunks stay out of the
+graph and cannot crowd out real neighbours.
+**Rejected:** a full index — deactivated chunks would stay in the graph, be returned as
+neighbours and then dropped by the filter, so results shrink below `top_k` as deactivations
+accumulate (the risk named in [2026-11-29]). **Rejected:** a parameter sweep now — at this
+size the defaults are a reasonable start and the measured recall against run 13 tells us whether
+they are enough. **Rejected:** inner product or L2 operator classes — they would not serve the
+cosine query.
+**Trade-off accepted:** HNSW is approximate, so recall can fall slightly against the exact scan of
+run 13; the index uses extra memory and a build time we record. The query must keep the literal
+`c.active` predicate, or the planner cannot use the partial index and silently falls back to a
+sequential scan. Deactivating rows does not shrink the index until a vacuum or rebuild. The
+`document.active` filter from the join is not covered by the index; it is redundant today
+because deactivation always updates both tables.
+**How we'd know this was wrong:** recall@1, recall@5 or MRR drops against run 13 by more than the
+author accepts (the threshold is not set here), `EXPLAIN` shows a sequential scan instead of the
+index (for example after the `active` filter is edited), p95 does not improve over the exact scan,
+or a query returns fewer than `top_k` rows (then turn on `hnsw.iterative_scan = relaxed_order` or
+raise `ef_search`).
+
+## [2026-11-30] How query p95 is measured
+**Chose:** a script that sends the 80 scored golden questions to `/retrieve/ask`, one request at a
+time, after one untimed warm-up pass, then five timed passes (400 timed requests). It records
+p50, p95 and max, with the query-embedding time and the SQL time measured separately from the end-to-end
+time. It is run twice on the same machine and database: once on the exact scan (before the
+migration) and once with the HNSW index, plus the index build time and the index size. Results go in
+the README and the index decision.
+**Rejected:** reading latency from the eval runs — they run requests concurrently and
+include client overhead, so they cannot be compared across configurations (they give about 1.1 to
+1.5 s end to end for runs 12 and 13, a rough guide only). **Rejected:** a single timed pass — too
+few samples for a stable p95.
+**Trade-off accepted:** one request at a time measures per-request latency, not behaviour under
+load; a local machine with one embedding server is not the deployment target, so the numbers are
+relative, not absolute. No p95 target is set by this entry.
+**How we'd know this was wrong:** p95 varies a lot between two runs of the same configuration
+(more warm-up or more passes needed), the embedding time dominates so the index barely shows (then
+report the SQL time as the headline), or the numbers cannot be reproduced.
+
 ## Debug drill
 
 
