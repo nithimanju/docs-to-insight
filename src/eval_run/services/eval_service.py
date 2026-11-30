@@ -35,6 +35,7 @@ from src.eval_run.services.golden_service import (
     load_questions,
 )
 from src.persistance import eval_repo
+from src.retrieve.services.vector_search import hnsw_plan_warning
 from src.utils.logger import logger
 from src.vo.catalog_vo import (
     STATUS_COMPLETED,
@@ -317,6 +318,9 @@ async def run_eval(
             problems, summary.warnings = _preflight_problems(
                 snapshot, version, golden_doc_ids(questions)
             )
+            plan_warning = await asyncio.to_thread(hnsw_plan_warning)
+            if plan_warning:
+                summary.warnings.append(plan_warning)
             if problems:
                 error = "pre-flight failed: " + "; ".join(problems)
                 eval_repo.fail_eval_run(

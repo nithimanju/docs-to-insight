@@ -1417,6 +1417,136 @@ technique is measured (re-baseline first, never compare across a changed index),
 cannot be reproduced from stored run 13 on a clean checkout, or the sanity run starts showing
 `page_fallback`.
 
+## [2026-11-30] HNSW index parameters and query setting
+Builds on the HNSW-over-IVFFlat choice above and the
+"exact scan, no vector index yet" trade-off in [2026-11-15].
+**Chose:** one partial HNSW index on `document_chunk.embedding_vector` `WHERE active`, with
+`vector_cosine_ops` (matches the `<=>` query), `m = 16` and `ef_construction = 128` (the pgvector
+defaults were 16 and 64; see the `ef_construction` and `m` entries below), and `hnsw.ef_search = 400`
+set per query transaction (**changed from 40 on 2026-11-30**, see the results below: 40 loses 4 hits, 70
+loses 2, 400 loses none). Created by an Alembic migration after the bulk load, on a frozen corpus
+of 236 documents and 9,483 chunks. `hnsw.iterative_scan` stays off. 400 is not a standard value: it
+sits in a window (about 300 to 500) where the planner happens to use the index, so a guard checks the
+plan (see the guard entry below). Partial because the search query already filters `c.active`, and a
+soft-deleted document also deactivates its chunks in the same transaction ([2026-11-29]), so inactive
+chunks stay out of the graph and cannot crowd out real neighbours.
+**Rejected:** a full index — deactivated chunks would stay in the graph, be returned as
+neighbours and then dropped by the filter, so results shrink below `top_k` as deactivations
+accumulate (the risk named in [2026-11-29]). **Rejected:** a parameter sweep now — at this
+size the defaults are a reasonable start and the measured recall against run 13 tells us whether
+they are enough. **Rejected:** inner product or L2 operator classes — they would not serve the
+cosine query.
+**Trade-off accepted:** HNSW is approximate, so recall can fall slightly against the exact scan of
+run 13; the index uses extra memory and a build time we record. The query must keep the literal
+`c.active` predicate, or the planner cannot use the partial index and silently falls back to a
+sequential scan. Deactivating rows does not shrink the index until a vacuum or rebuild. The
+`document.active` filter from the join is not covered by the index; it is redundant today
+because deactivation always updates both tables.
+**How we'd know this was wrong:** recall@1, recall@5 or MRR drops against run 13 by more than the
+author accepts (the threshold is not set here), `EXPLAIN` shows a sequential scan instead of the
+index (for example after the `active` filter is edited), p95 does not improve over the exact scan,
+or a query returns fewer than `top_k` rows (then turn on `hnsw.iterative_scan = relaxed_order` or
+raise `ef_search`).
+
+**Result (eval run 14, `ef_search` = 40):** against exact-scan run 13 on the same corpus and golden set, recall@1 is unchanged (0.4625), recall@5 0.6875 to 0.6625, hit rate 0.8875 to 0.8375, MRR 0.5758 to 0.5569, NDCG@10 0.6331 to 0.6067. 4 questions lost their hit, 2 improved. The HNSW top 20 matches the exact top 20 in 18.9 of 20 chunks on average. SQL p95 fell from 93.6 to 25.2 ms and end-to-end p95 from 226.6 to 160.4 ms; the index is about 37 MB. This is the "recall drops" case above; the next step is raising `ef_search` (100 first) and recording the result here.
+
+**Result (eval run 15, `ef_search` = 100) - corrected:** every metric and every top-20 list equals the exact-scan run 13, but the planner ran this query as a sequential scan, not through the index, so this run is an exact scan and says nothing about HNSW recall. Eval runs 17 (`ef_search` 80) and 18 (90) are the same.
+
+**Result (eval run 16, `ef_search` = 70):** hit rate 0.8625 (run 13: 0.8875), recall@1 0.4625, recall@5 0.6875 (equal to run 13), MRR 0.5693, NDCG@10 0.6225. 2 questions lost their hit (q015, q047), 1 improved. The HNSW top 20 matches the exact top 20 in 19.3 of 20 chunks on average (57 of 80 lists identical). SQL p95 is 25.1 ms, the same as at 40.
+
+**Finding (planner flips to a sequential scan above about `ef_search` = 74):** `EXPLAIN ANALYZE` uses `Index Scan using ix_document_chunk_embedding_hnsw` at 40 and 70 (about 1.1 to 1.2 ms in the database) and `Seq Scan` + `Sort` at 75, 80 and 100 (about 41 to 45 ms), because pgvector's estimated index cost rises with `ef_search` and passes the sequential plan's estimate (about 1,707 at 9,483 chunks). So the usable range with this index (`m` 16) is `ef_search` <= about 74 (about 38 with `m` 32), where 2 to 4 hits are lost against the exact scan (70: 2, 40: 4). Options for the author, none chosen yet: accept 70; raise recall at low `ef_search` with a higher `ef_construction` (rebuild); or force the index (`SET LOCAL enable_seqscan = off`), which has side effects on the rest of the plan. The p95 script now runs its `EXPLAIN` at the configured `ef_search`; the one stored for the 100 run was taken at the default 40 and showed the index although the real query did not use it.
+
+## [2026-11-30] Rebuild the HNSW index with ef_construction = 128
+Follows the finding in the HNSW entry above: the planner stops using
+the index above about `ef_search` = 74, and at 40 and 70 the index loses 4 and 2 hits against the
+exact scan.
+**Chose:** drop and recreate the partial HNSW index with `ef_construction = 128` (it was 64);
+`m = 16`, `vector_cosine_ops`, `WHERE active` and the index name are unchanged. A new Alembic
+migration does it (the earlier migration stays in the history), after the bulk load on the same
+frozen corpus. The build time and index size are recorded. `ef_search` stays 40 and 70 for the
+comparison; the planner's switch point does not depend on `ef_construction`.
+**Rejected:** raising `m` as well — it grows the index and the build time and changes two things
+at once, so the effect of `ef_construction` could not be read. **Rejected:** forcing the index
+with `enable_seqscan = off` first — it hides the cost estimate instead of fixing recall and has
+side effects on the rest of the plan. **Rejected:** accepting 70 as it is — until this is
+tried we do not know if a better graph recovers the 2 lost hits at the same latency.
+**Trade-off accepted:** a longer build and a somewhat larger index; the index is dropped for the
+duration of the migration, so queries run as exact scans until it finishes (acceptable on a local
+corpus, not in production). A better graph improves recall at a given `ef_search` but does not
+guarantee exact-scan results.
+**How we'd know this was wrong:** recall at `ef_search` 40 and 70 does not improve over runs 14 and
+16 (4 and 2 lost hits), the build time or the index size grows a lot for no recall gain, or
+p95 at the same `ef_search` gets worse.
+
+**Result (eval runs 19 and 20, `ef_construction` = 128):** build time 2.0 s (1.9 s at 64), index size 38,715,392 bytes (unchanged), SQL p95 25.6 ms at both `ef_search` 40 and 70, `EXPLAIN` shows the index scan. Agreement with the exact top 20 rose a little (40: 18.9 to 19.0 of 20, 54 vs 49 identical lists; 70: 19.3 to 19.6, 64 vs 57 identical lists). Hit-based metrics did not improve: at 40 hit rate 0.8375 to 0.8125 (6 questions lost instead of 4), at 70 0.8625 to 0.8500 (3 instead of 2); recall@1, recall@5, MRR and NDCG@10 are lower by 0.01 to 0.03. The changes are 1 to 2 questions each, within the noise of an 80-question set. This meets the condition "recall does not improve over runs 14 and 16" in the entry above; the cost is negligible, so the index can stay at 128, but it is not the fix for the lost hits.
+
+## [2026-11-30] Rebuild the HNSW index with m = 32
+Follows the `ef_construction = 128` result above: a better build did
+not reduce the lost hits (3 at `ef_search` 70, 6 at 40).
+**Chose:** drop and recreate the partial HNSW index with `m = 32` and `ef_construction = 128`
+(`m` was 16); `vector_cosine_ops`, `WHERE active` and the index name are unchanged. A new Alembic
+migration does it on the same frozen corpus, and the build time and index size are recorded.
+`ef_search` 40 and 70 are measured again; the planner's switch to a sequential scan depends on
+`ef_search` and the table, so it is checked with `EXPLAIN` at the configured `ef_search`.
+**Rejected:** raising `ef_construction` further instead — 128 did not help, and `m` is the
+parameter that changes the graph's connectivity. **Rejected:** forcing the index with
+`enable_seqscan = off` in this step — it is a separate change, to be tried afterwards if `m` is not
+enough, so the two effects are not mixed.
+**Trade-off accepted:** a larger index (more links per vector, roughly twice for `m` 32), more
+memory and a longer build; the index is dropped for the duration of the migration, so queries run
+as exact scans until it finishes. Higher `m` can make the planner's index cost estimate larger, which
+can move the point where it prefers a sequential scan.
+**How we'd know this was wrong:** the hits lost at `ef_search` 70 are still 2 or 3 and agreement with
+the exact top 20 does not rise, the index grows a lot for no recall gain, p95 gets worse, or the
+planner uses a sequential scan at 40 or 70.
+
+**Result (eval runs 21, 22 and 23, `m` = 32, `ef_construction` = 128):** build time 4.0 s (2.0 s at `m` 16), index size 38,715,392 bytes (unchanged). With `m` 32 the planner uses a sequential scan from `ef_search` 40 up (estimated index startup cost 1,558 at 35, sequential plan about 1,707), so runs 21 (40) and 22 (70) are exact scans (SQL p95 90.1 and 90.0 ms, results identical to run 13). The only index measurement is run 23 at `ef_search` 35: hit rate 0.8500, recall@1 0.4625, recall@5 0.6625, MRR 0.5620, NDCG@10 0.6137, 3 hits lost (q015, q047, q068), 19.4 of 20 chunks in common with the exact top 20, SQL p95 25.3 ms. That is the same hit rate as `m` 16 at `ef_search` 70 (0.8500, run 20) and worse than `m` 16 / `ef_construction` 64 at 70 (0.8625, run 16). This meets "hits lost at 70 are still 2 or 3 and agreement does not rise" and "the planner uses a sequential scan at 40 or 70" in the entry above: `m` 32 is not an improvement, and it shrinks the range of `ef_search` where the index is used from about 74 to about 38. Not chosen: reverting to `m` 16 (migration downgrade) or forcing the index.
+
+**Result (back to `m` 16; forcing the index; eval runs 24 and 25, `ef_search` 300 and 400):** `m` 32 was rolled back with `alembic downgrade -1` (index `m` 16, `ef_construction` 128). `SET LOCAL enable_seqscan = off` was tried as a diagnostic only (no code change): it gives the HNSW index at `ef_search` 40, 70, 300 and 400, but at 100 to 200 the planner picks a full scan of `ix_document_chunk_document_id` plus a sort (45 to 67 ms, exact), so forcing does not recover recall at 100 to 250. Unforced, the planner uses the HNSW index at `ef_search` <= about 73 and again at about 300 to 500 (the estimated index cost is not monotonic in `ef_search`: startup cost 1,647 at 70, 1,297 at 300), and a sequential scan between and above. Eval run 24 (`ef_search` 300) and run 25 (400) use the index (`EXPLAIN` confirmed), lose no hits against the exact scan (hit rate 0.8875, recall@1 0.4625, recall@5 0.6875, MRR 0.5761, NDCG@10 0.6334, q075 up from rank 7 to 6), agree with the exact top 20 in 19.94 and 19.96 of 20 chunks, and have SQL p95 35.9 and 31.8 ms against 93.6 ms for the exact scan. They depend on a planner cost-estimate quirk, so they can stop using the index when the corpus grows or pgvector is upgraded. Not chosen yet: the final `ef_search` (the Chose field above still says 40) and a check that the plan still uses the index.
+
+## [2026-11-30] Guard: warn when the search plan does not use the HNSW index
+Follows the finding that pgvector's index cost estimate is not
+monotonic in `ef_search`, so the planner silently switches to a sequential scan (exact results,
+about 45 ms instead of about 6 ms) at some settings and corpus sizes, and `ef_search = 400` only uses
+the index inside a window of about 300 to 500 at 9,483 chunks.
+**Chose:** `vector_search.hnsw_plan_warning()` returns a message when an HNSW index exists on
+`document_chunk` but `EXPLAIN` of the search query, at the configured `ef_search` and with a
+placeholder vector, does not use it; it returns nothing when there is no HNSW index (an exact scan
+is then the intended setup) or when the index is used. It is called at app start (logged as a
+warning) and by the eval run (added to the summary `warnings`, so it is stored with the run). It does
+not stop the app or fail the eval: an exact scan is correct, only slower, and a run measured on an
+exact scan is labelled by its own `EXPLAIN` in the README rather than invalidated.
+**Rejected:** failing the eval run or refusing to start — the results are valid, only the speed is
+not what was chosen, and a failed run would hide them. **Rejected:** forcing the index with
+`enable_seqscan = off` — at `ef_search` 100 to 250 it makes the planner pick a full btree index scan
+and sort instead, which is still an exact scan.
+**Trade-off accepted:** one extra `EXPLAIN` at start and per eval run; the eval check uses the
+`HNSW_EF_SEARCH` of the process that runs the eval, which is the server's value only when both use the
+same `.env`; the plan is checked with a placeholder vector, which is enough because the choice
+depends on `ef_search`, the table and its statistics, not on the vector's values; it does not detect
+a planner change that keeps using the index but with different cost.
+**How we'd know this was wrong:** the warning is raised when the index is in fact used (the check
+and the real query plan disagree), the planner stops using the index and no warning appears, or the
+warning is ignored and a README row is recorded on an exact scan without saying so.
+
+## [2026-11-30] How query p95 is measured
+**Chose:** a script that sends the 80 scored golden questions to `/retrieve/ask`, one request at a
+time, after one untimed warm-up pass, then five timed passes (400 timed requests). It records
+p50, p95 and max, with the query-embedding time and the SQL time measured separately from the end-to-end
+time. It is run twice on the same machine and database: once on the exact scan (before the
+migration) and once with the HNSW index, plus the index build time and the index size. Results go in
+the README and the index decision.
+**Rejected:** reading latency from the eval runs — they run requests concurrently and
+include client overhead, so they cannot be compared across configurations (they give about 1.1 to
+1.5 s end to end for runs 12 and 13, a rough guide only). **Rejected:** a single timed pass — too
+few samples for a stable p95.
+**Trade-off accepted:** one request at a time measures per-request latency, not behaviour under
+load; a local machine with one embedding server is not the deployment target, so the numbers are
+relative, not absolute. No p95 target is set by this entry.
+**How we'd know this was wrong:** p95 varies a lot between two runs of the same configuration
+(more warm-up or more passes needed), the embedding time dominates so the index barely shows (then
+report the SQL time as the headline), or the numbers cannot be reproduced.
+
 ## Debug drill
 
 

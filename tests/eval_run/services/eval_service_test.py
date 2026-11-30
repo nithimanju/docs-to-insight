@@ -89,6 +89,7 @@ def env(monkeypatch, tmp_path):
     monkeypatch.setattr(settings, "EVAL_MAX_RETRIES", 2)
     monkeypatch.setattr(settings, "EVAL_CONCURRENCY", 3)
     monkeypatch.setattr(eval_service, "_git_sha", lambda: "abc")
+    monkeypatch.setattr(eval_service, "hnsw_plan_warning", lambda: None)  # needs the database
     monkeypatch.setattr(asyncio, "sleep", _no_sleep_factory(asyncio.sleep))
 
     calls.questions_path = tmp_path / "questions.jsonl"
@@ -328,3 +329,11 @@ def test_summarise_ignores_failures_and_skips():
     assert summary.averages["single_fact"]["recall@5"] == 1.0
     assert "unanswerable" not in summary.averages
     assert summary.status_counts == {STATUS_SUCCESS: 2, STATUS_FAILURE: 1, STATUS_SKIPPED: 1}
+
+
+def test_hnsw_plan_warning_is_stored_with_the_run(env, monkeypatch):
+    monkeypatch.setattr(eval_service, "hnsw_plan_warning", lambda: "HNSW index x exists but is not used")
+    env.write_questions([_question("q001")])
+    summary = _run(env, lambda req: httpx.Response(200, json=[_chunk_json()]))
+    assert summary.status == STATUS_COMPLETED
+    assert "HNSW index x exists but is not used" in summary.warnings

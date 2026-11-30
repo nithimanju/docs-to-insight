@@ -85,6 +85,7 @@ INDEX_VERSION_ID: str | None = os.getenv("INDEX_VERSION_ID") or None
 
 # Retrieval configuration
 RETRIEVE_TOP_K: int = int(os.getenv("RETRIEVE_TOP_K", "20"))
+HNSW_EF_SEARCH: int = int(os.getenv("HNSW_EF_SEARCH", "40"))
 
 # Eval configuration
 EVAL_ENABLED: bool = os.getenv("EVAL_ENABLED", "false") == "true"
