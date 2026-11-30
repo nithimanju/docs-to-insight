@@ -34,7 +34,7 @@ from typing import Any
 import httpx
 
 from src.config.postgres import connect
-from src.config.settings import EVAL_BASE_URL, GOLDEN_QUESTIONS_PATH, RETRIEVE_TOP_K
+from src.config.settings import EVAL_BASE_URL, GOLDEN_QUESTIONS_PATH, HNSW_EF_SEARCH, RETRIEVE_TOP_K
 from src.embed.client import embed_queries
 from src.eval_run.dto.eval_dto import SKIPPED_ANSWER_TYPES
 from src.retrieve.services.vector_search import _SEARCH_SQL, similarity_search
@@ -102,9 +102,10 @@ def redact_vector(line: str) -> str:
 
 
 def explain_plan(question: str) -> list[str]:
-    """``EXPLAIN`` of the search query: shows whether the HNSW index is used."""
+    """``EXPLAIN`` of the search query at the configured ``ef_search``: shows if the HNSW index is used."""
     vector = embed_queries(texts=[question], ids=["0"])[0]
     with connect() as conn, conn.cursor() as cur:
+        cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(HNSW_EF_SEARCH),))
         cur.execute("EXPLAIN " + _SEARCH_SQL, (vector, vector, RETRIEVE_TOP_K))
         return [redact_vector(row[0]) for row in cur.fetchall()]
 

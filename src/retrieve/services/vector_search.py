@@ -7,7 +7,7 @@ from typing import Any
 import psycopg
 
 from src.config.postgres import connect
-from src.config.settings import RETRIEVE_TOP_K
+from src.config.settings import EMBEDDING_DIMENSION, HNSW_EF_SEARCH, RETRIEVE_TOP_K
 from src.utils.logger import logger
 from src.vo.document_vo import DocumentChunk
 
@@ -57,6 +57,7 @@ def _run_search(
     conn: psycopg.Connection, query_embedding: list[float], top_k: int
 ) -> list[DocumentChunk]:
     with conn.cursor() as cur:
+        cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(HNSW_EF_SEARCH),))
         cur.execute(_SEARCH_SQL, (query_embedding, query_embedding, top_k))
         return [_to_chunk(row) for row in cur.fetchall()]
 
@@ -83,3 +84,39 @@ def _first_page(region: list[dict[str, Any]] | None) -> int | None:
         r["page"] for r in region or [] if isinstance(r, dict) and r.get("page") is not None
     ]
     return min(pages) if pages else None
+
+
+_HNSW_INDEX_SQL = """
+    SELECT indexname FROM pg_indexes
+    WHERE tablename = 'document_chunk' AND indexdef ILIKE '%USING hnsw%'
+    ORDER BY indexname LIMIT 1;
+"""
+
+
+def hnsw_plan_warning() -> str | None:
+    """A warning when an HNSW index exists but the search query would not use it, else None.
+
+    pgvector's cost estimate is not monotonic in ``hnsw.ef_search``, so the planner can switch to a
+    sequential scan (exact results, much slower) at some settings and corpus sizes
+    (decisions.md 2026-11-30, "Guard"). The plan is checked at the configured ``ef_search`` with a
+    placeholder vector: the choice depends on the setting, the table and its statistics, not on the
+    vector's values. No HNSW index means an exact scan is intended, so there is nothing to warn about.
+    """
+    placeholder = [1.0] + [0.0] * (EMBEDDING_DIMENSION - 1)
+    with connect() as conn, conn.cursor() as cur:
+        cur.execute(_HNSW_INDEX_SQL)
+        row = cur.fetchone()
+        if row is None:
+            return None
+        index_name = row[0]
+        cur.execute("SELECT set_config('hnsw.ef_search', %s, true)", (str(HNSW_EF_SEARCH),))
+        cur.execute("EXPLAIN " + _SEARCH_SQL, (placeholder, placeholder, RETRIEVE_TOP_K))
+        plan = [r[0] for r in cur.fetchall()]
+        conn.rollback()
+    if any(index_name in line for line in plan):
+        return None
+    return (
+        f"HNSW index {index_name} exists but the search plan at hnsw.ef_search={HNSW_EF_SEARCH} does "
+        "not use it, so queries are exact scans (correct but slower). The planner's cost estimate "
+        "changes with ef_search, corpus size and pgvector version; check EXPLAIN and ef_search."
+    )
