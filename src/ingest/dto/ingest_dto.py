@@ -27,3 +27,5 @@ class IngestResult(BaseModel):
     chunk_count: int
     embedded_count: int
     errors: list[Any]
+    sha256: str
+    source_path: str

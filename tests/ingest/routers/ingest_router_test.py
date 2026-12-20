@@ -86,6 +86,8 @@ def test_success_returns_service_result_and_passes_bytes_and_metadata(
             chunk_count=2,
             embedded_count=2,
             errors=[],
+            sha256="ab" * 32,
+            source_path="originals/ab/x.pdf",
         )
 
     monkeypatch.setattr(ir, "ingest_document", fake_ingest)

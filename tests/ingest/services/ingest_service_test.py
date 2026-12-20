@@ -279,6 +279,24 @@ def test_ingest_document_happy_path(calls: dict[str, Any]) -> None:
     assert result.embedded_count == 1
     assert result.status == "partial_success"
     assert result.errors == [{"chunk_id": 2, "error": "embed_rejected"}]
+    assert calls["stored_bytes"] == PDF
+    assert result.sha256 == "ab" * 32
+    assert result.source_path == "originals/ab/x.pdf"
+
+
+@pytest.mark.usefixtures("ingest_pipeline")
+def test_original_is_stored_before_duplicate_rejection(calls: dict[str, Any]) -> None:
+    calls["exists"] = True
+    with pytest.raises(svc.DuplicateDocumentError):
+        svc.ingest_document(PDF, {"filename": "a.pdf"})
+    assert calls["stored_bytes"] == PDF
+
+
+@pytest.mark.usefixtures("ingest_pipeline")
+def test_invalid_upload_is_not_stored(calls: dict[str, Any]) -> None:
+    with pytest.raises(svc.InvalidDocumentError):
+        svc.ingest_document(b"not a pdf", {"filename": "a.pdf"})
+    assert "stored_bytes" not in calls
 
 
 @pytest.mark.usefixtures("ingest_pipeline")

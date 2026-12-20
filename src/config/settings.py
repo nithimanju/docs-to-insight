@@ -62,6 +62,8 @@ DOCLING_LAYOUT_BATCH_SIZE: int = int(os.getenv("DOCLING_LAYOUT_BATCH_SIZE", "4")
 DOCLING_TABLE_BATCH_SIZE: int = int(os.getenv("DOCLING_TABLE_BATCH_SIZE", "4"))
 DOCLING_OCR_BATCH_SIZE: int = int(os.getenv("DOCLING_OCR_BATCH_SIZE", "4"))
 
+DOCS_HOME: str = "/data/docs_home"
+
 # Database configuration
 POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
 POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "postgres")

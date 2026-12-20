@@ -15,3 +15,5 @@ frontend/admin/.vite/
 frontend/admin/*.tsbuildinfo
 logs/**
 *.egg-info/
+
+data/

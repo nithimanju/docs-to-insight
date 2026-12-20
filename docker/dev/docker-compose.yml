@@ -24,11 +24,15 @@ services:
       - ../..:/workspace
       - ${DOC_INTEL_HF_CACHE:-${USERPROFILE}/.cache/huggingface}:/cache/huggingface
       - ${DOC_INTEL_TORCH_CACHE:-${USERPROFILE}/.cache/torch}:/cache/torch
+      - ${DOCS_HOST_HOME:-doc_intel_docs_home}:/data/docs_home
     depends_on:
       db:
         condition: service_healthy
     networks:
       - doc_intel_network
+
+volumes:
+  doc_intel_docs_home:
 
 networks:
   doc_intel_network:

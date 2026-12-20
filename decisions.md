@@ -1548,10 +1548,36 @@ relative, not absolute. No p95 target is set by this entry.
 report the SQL time as the headline), or the numbers cannot be reproduced.
 
 ## [2026-12-20] Naming convention for issues, branches, commits and PRs
-**Chose:** every piece of work has an issue keyed `DOC-{n}`, counted from 1 separately from GitHub's `#` number. Issue titles, commit subjects and PR titles all start with `DOC-{n}: <short description>`; branches are `doc-{n}-<short-description>`; the PR body starts with `Closes #<GitHub number>`. Full rules are in CLAUDE.md. Issues #4 and #5 become DOC-1 and DOC-2.
+**Chose:** every piece of work has an issue keyed `DOC-{n}`, counted from 1 separately from GitHub's `#` number. Issue titles, commit subjects and PR titles all start with `DOC-{n}: <short description>`; branches are `doc-{n}-<short-description>`; the PR body starts with `Closes #<GitHub number>`. Full rules are in CLAUDE.md. Keys DOC-1 to DOC-11 were already used; issues #4 and #5 become DOC-12 and DOC-13.
 **Rejected:** using GitHub's `#` number alone, because it is shared with PRs and doesn't say which project an item belongs to; Shrusmi uses `SAR-{n}` for the same reason. **Rejected:** free-form commit messages, because they can't be traced back to an issue.
 **Trade-off accepted:** the next key must be looked up by hand (`gh issue list`), and earlier issues #1 to #3 and earlier commits don't follow the convention.
 **How we'd know this was wrong:** keys get duplicated or skipped, or commits regularly end up without a key because no issue fits small fixes.
+
+## [2026-12-20] Keep each uploaded original on disk under DOCS_HOME, keyed by sha256
+**Chose:** after validation and before conversion, write the upload's bytes to
+`{DOCS_HOME}/originals/<sha256[0:2]>/<sha256>.pdf`, written to a temporary file in the same
+folder and then renamed into place. A file that already exists under that hash is reused, not
+rewritten. `DOCS_HOME` is a server setting (default `data/docs_home` under the repo; a named
+volume in Docker); no request field can set or change the path. The hash is sha256 of the raw
+bytes, computed by us (Docling's `document_hash` is kept for the existing duplicate checks).
+Conversion still reads from memory, so the 2026-11-14 in-memory DocumentStream decision stands;
+this adds persistence and does not replace it. Until DOC-13 adds `parsed_document`, the sha256
+and the relative path are returned in `IngestResult` and logged.
+**Rejected:** storing after a successful parse, because a failed parse must still be re-runnable
+from the original. Rejected: a path or folder from the caller, because it allows path traversal.
+Rejected: object storage now, because it isn't needed for a local single-node setup; the store
+sits behind a small interface so an S3 adapter can replace it later.
+**Trade-off accepted:** the API container now needs a writable volume, which reverses part of
+the read-only-filesystem argument of 2026-11-14. Disk use grows by one copy of each unique
+upload. Files rejected later (duplicate filename, 409) are still stored; they are deduplicated
+by hash.
+**How we'd know this was wrong:** writes fail in deployment because the filesystem is read-only,
+disk use grows faster than the number of unique documents, or a partly written file is found
+under `originals/`.
+**Amended 2026-12-20 (author):** `DOCS_HOME` is no longer a setting. It is the fixed in-container
+path `/data/docs_home`; the only setting is `DOCS_HOST_HOME`, the host folder Docker Compose mounts
+there (unset = the `doc_intel_docs_home` volume). Trade-off: running the app outside Docker writes
+to `/data/docs_home` on that machine (`C:\data\docs_home` on Windows).
 
 ## Debug drill
 
