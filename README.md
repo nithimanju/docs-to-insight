@@ -12,8 +12,8 @@ nvidia-smi -l 2
 **Alembic Commands:**
 python -m alembic revision -m "message"
 python -m alembic upgrade head
-**Stored originals (`DOCS_HOME`):**
-Every upload that passes validation is kept at `DOCS_HOME/originals/<sha256[0:2]>/<sha256>.pdf`; the same file is stored once. Set `DOCS_HOME` in `.env` (default `data/docs_home` under the repo, which git ignores). In Docker it is the `doc_intel_docs_home` volume at `/data/docs_home`. It is a server setting only; the API never accepts a path. The ingest response returns `sha256` and `source_path`.
+**Stored originals (`DOCS_HOST_HOME`):**
+Every upload that passes validation is kept at `/data/docs_home/originals/<sha256[0:2]>/<sha256>.pdf` inside the container; the same file is stored once. That path is fixed. Set `DOCS_HOST_HOME` in `.env` to the host folder Docker mounts there (an absolute path such as `C:/Users/you/.docs-to-insight`); leave it unset to use the `doc_intel_docs_home` volume. Recreate the container after changing it. The API never accepts a path. The ingest response returns `sha256` and `source_path`.
 
 **Embedding Server:**
 docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml --env-file .env up -d embed

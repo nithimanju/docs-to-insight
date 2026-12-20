@@ -1574,6 +1574,10 @@ by hash.
 **How we'd know this was wrong:** writes fail in deployment because the filesystem is read-only,
 disk use grows faster than the number of unique documents, or a partly written file is found
 under `originals/`.
+**Amended 2026-12-20 (author):** `DOCS_HOME` is no longer a setting. It is the fixed in-container
+path `/data/docs_home`; the only setting is `DOCS_HOST_HOME`, the host folder Docker Compose mounts
+there (unset = the `doc_intel_docs_home` volume). Trade-off: running the app outside Docker writes
+to `/data/docs_home` on that machine (`C:\data\docs_home` on Windows).
 
 ## Debug drill
 

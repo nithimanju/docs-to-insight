@@ -63,7 +63,6 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     created_by = meta.created_by
 
     started = time.perf_counter()
-    # Decision 2026-12-20: keep the original before anything can reject or fail it.
     original = store_original(content)
     logger.info(
         "original sha256=%s path=%s reused=%s",
