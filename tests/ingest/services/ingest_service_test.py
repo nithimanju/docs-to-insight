@@ -30,19 +30,53 @@ PDF = b"%PDF-1.7\n%fake"
 )
 def test_validate_content_rejects(content: bytes, status: int) -> None:
     with pytest.raises(svc.InvalidDocumentError) as exc:
-        svc._validate_content(content)
+        svc._validate_content(content, "a.pdf")
     assert exc.value.status_code == status
 
 
 def test_validate_content_rejects_oversize(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(svc, "MAX_UPLOAD_BYTES", 8)
     with pytest.raises(svc.InvalidDocumentError) as exc:
-        svc._validate_content(PDF)
+        svc._validate_content(PDF, "a.pdf")
     assert exc.value.status_code == 413
 
 
 def test_validate_content_accepts_pdf() -> None:
-    svc._validate_content(PDF)
+    upload_format = svc._validate_content(PDF, "a.pdf")
+    assert (upload_format.extension, upload_format.mime_type) == (".pdf", "application/pdf")
+
+
+def test_validate_content_accepts_docx_with_its_mime_type() -> None:
+    upload_format = svc._validate_content(b"PK\x03\x04rest", "Report.DOCX")
+    assert upload_format.extension == ".docx"
+    assert upload_format.mime_type.endswith("wordprocessingml.document")
+
+
+@pytest.mark.parametrize(
+    ("content", "filename"),
+    [
+        (b"%PDF-1.7", "a.docx"),  # PDF bytes renamed to .docx
+        (b"PK\x03\x04", "a.pdf"),  # ZIP bytes renamed to .pdf
+        (b"\xff\xfe\x00bad", "a.md"),  # not UTF-8
+        (b"%PDF-1.7", "a.odt"),  # format not supported
+        (b"%PDF-1.7", "noextension"),
+    ],
+)
+def test_validate_content_rejects_mismatch_with_allowed_list(
+    content: bytes, filename: str
+) -> None:
+    with pytest.raises(svc.InvalidDocumentError) as exc:
+        svc._validate_content(content, filename)
+    assert exc.value.status_code == 415
+    assert ".pdf" in str(exc.value)
+
+
+def test_validate_content_honours_allowed_formats(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(svc.settings, "INGEST_ALLOWED_FORMATS", frozenset({"pdf"}))
+    with pytest.raises(svc.InvalidDocumentError) as exc:
+        svc._validate_content(b"# title", "a.md")
+    assert exc.value.status_code == 415
+    assert ".md" not in str(exc.value).split("allowed:")[1]
 
 
 @pytest.mark.parametrize(
@@ -56,12 +90,12 @@ def test_validate_content_accepts_pdf() -> None:
     ],
 )
 def test_validate_request_strips_directories_on_any_os(raw: str) -> None:
-    _, filename = svc._validate_request(PDF, {"filename": raw})
+    _, filename, _ = svc._validate_request(PDF, {"filename": raw})
     assert filename == "a.pdf"
 
 
 def test_validate_request_defaults() -> None:
-    meta, _ = svc._validate_request(PDF, {"filename": "a.pdf"})
+    meta, _, _ = svc._validate_request(PDF, {"filename": "a.pdf"})
     assert meta.created_by == "system"
     assert meta.source_url is None
 
@@ -377,3 +411,13 @@ def test_ingest_saves_parsed_document_and_links_it(
         "content_ids": {"#/texts/0": 30},
     }
     assert calls["finish_status"] == STATUS_COMPLETED
+
+
+def test_ingest_stores_docx_with_its_extension_and_mime_type(
+    calls: dict[str, Any], ingest_pipeline: None
+) -> None:
+    docx = b"PK\x03\x04fake-docx"
+    svc.ingest_document(docx, {"filename": "notes.docx"})
+
+    assert calls["stored_extension"] == ".docx"
+    assert calls["parsed"].mime_type.endswith("wordprocessingml.document")

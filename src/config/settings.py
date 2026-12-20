@@ -103,3 +103,12 @@ API_VERSION: str = os.getenv("API_VERSION", "0.1.0")
 
 # Logging configuration
 LOG_FILE: str = os.getenv("LOG_FILE", "logs/doc-intel.log")
+
+INGEST_ALLOWED_FORMATS: frozenset[str] = frozenset(
+    name.strip()
+    for name in os.getenv(
+        "INGEST_ALLOWED_FORMATS",
+        "pdf,docx,pptx,xlsx,html,md,txt,csv,asciidoc,latex,vtt,epub,jats,image",
+    ).split(",")
+    if name.strip()
+)

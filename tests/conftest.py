@@ -90,8 +90,9 @@ def ingest_pipeline(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> N
     def fake_finish(run: Any, status: Any, elapsed: float) -> None:
         calls["finish_status"] = status.name
 
-    def fake_store(content: bytes) -> Any:
+    def fake_store(content: bytes, extension: str = ".pdf") -> Any:
         calls["stored_bytes"] = content
+        calls["stored_extension"] = extension
         return SimpleNamespace(sha256="ab" * 32, relative_path="originals/ab/x.pdf", reused=False)
 
     def fake_save_parsed(parsed: Any, items: list[Any]) -> dict[str, int]:

@@ -16,12 +16,14 @@ from typing import Any
 import psycopg.errors
 from docling.datamodel.base_models import DocumentStream
 
+from src.config import settings
 from src.config.index_settings import get_index_setting
 from src.embed.client import EmbeddingFailedError, embed_documents
 from src.ingest.docling.chunker import chunk_docling_document
 from src.ingest.docling.converter import convert_document
 from src.ingest.docling.models import DocumentRecord
 from src.ingest.dto.ingest_dto import IngestMetadata, IngestResult
+from src.ingest.formats import UnsupportedFormatError, UploadFormat, detect_format
 from src.ingest.storage.original_store import store_original
 from src.persistance.document_repo import document_exists, insert_document
 from src.persistance.index_repo import (
@@ -37,12 +39,10 @@ from src.vo.index_vo import IndexRun
 from src.vo.parsed_vo import ParsedDocument
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
-PDF_MIME_TYPE = "application/pdf"
-_PDF_MAGIC = b"%PDF-"
 
 
 class InvalidDocumentError(ValueError):
-    """The uploaded bytes cannot be ingested (empty, too large, not a PDF)."""
+    """The uploaded bytes cannot be ingested (empty, too large, unsupported format)."""
 
     def __init__(self, message: str, status_code: int) -> None:
         super().__init__(message)
@@ -62,12 +62,12 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     Transport-independent: callers (upload endpoint, S3 or API adapters) only
     need to produce ``(bytes, metadata)``.
     """
-    meta, filename = _validate_request(content, metadata)
+    meta, filename, upload_format = _validate_request(content, metadata)
     document_source = meta.source_url or filename
     created_by = meta.created_by
 
     started = time.perf_counter()
-    original = store_original(content)
+    original = store_original(content, extension=upload_format.extension)
     logger.info(
         "original sha256=%s path=%s reused=%s",
         original.sha256,
@@ -80,7 +80,7 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
         name=filename,
         source=original.relative_path,
         sha=original.sha256,
-        mime_type=PDF_MIME_TYPE,
+        mime_type=upload_format.mime_type,
         size_bytes=len(content),
         created_by=created_by,
     )
@@ -121,15 +121,14 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
 
 def _validate_request(
     content: bytes, metadata: dict[str, Any]
-) -> tuple[IngestMetadata, str]:
-    """Check metadata and bytes; return the metadata and the bare filename."""
+) -> tuple[IngestMetadata, str, UploadFormat]:
+    """Check metadata and bytes; return the metadata, the bare filename and its format."""
     meta = IngestMetadata.model_validate(metadata)
-    _validate_content(content)
     # Directories stripped: S3 keys / API names carry prefixes, and doc_id is the stem.
     filename = PureWindowsPath(meta.filename).name
     if not filename:
         raise InvalidDocumentError("metadata.filename is empty", 422)
-    return meta, filename
+    return meta, filename, _validate_content(content, filename)
 
 
 def _reject_duplicate(filename: str) -> None:
@@ -145,19 +144,21 @@ def _reject_duplicate(filename: str) -> None:
         )
 
 
-def _validate_content(content: bytes) -> None:
+def _validate_content(content: bytes, filename: str) -> UploadFormat:
     if not content:
         raise InvalidDocumentError("Empty document", 422)
     if len(content) > MAX_UPLOAD_BYTES:
         raise InvalidDocumentError(
             f"Document exceeds {MAX_UPLOAD_BYTES} bytes", 413
         )
-    if not content.startswith(_PDF_MAGIC):
-        raise InvalidDocumentError("Only PDF documents are supported", 415)
+    try:
+        return detect_format(filename, content, settings.INGEST_ALLOWED_FORMATS)
+    except UnsupportedFormatError as exc:
+        raise InvalidDocumentError(str(exc), 415) from exc
 
 
 def _convert_and_chunk(content: bytes, filename: str) -> DocumentRecord:
-    """Docling-convert the in-memory PDF, then chunk it."""
+    """Docling-convert the in-memory upload, then chunk it."""
     stream = DocumentStream(name=filename, stream=BytesIO(content))
     conversion = convert_document(stream)
     document = chunk_docling_document(conversion)
