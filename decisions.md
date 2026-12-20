@@ -1717,6 +1717,37 @@ inline run.
 **How we'd know this was wrong:** real documents show a chapter promoted to title, or a heading
 path missing the real title; readers stumble on empty group rows.
 
+## [2026-12-20] Ingest every Docling format that works without extra dependencies (DOC-15)
+**Chose:** open ingest beyond PDF to: pdf, docx, pptx, xlsx, html/xhtml, md, txt, csv, asciidoc,
+latex, vtt, epub, JATS XML and images (png, jpg, tiff, bmp, webp, gif). The list is the default
+of a new setting `INGEST_ALLOWED_FORMATS`. Detection: the file extension selects the Docling
+`InputFormat`, then the bytes must match it: `%PDF-` for PDF, a ZIP local-file header for docx,
+pptx, xlsx and epub, the file signature for each image type, and valid UTF-8 for text formats.
+An unknown extension or a mismatch is refused with 415 and the allowed list. The original is
+stored under its real extension and `parsed_document.mime_type` holds its real MIME type. The VLM
+pipeline stays PDF-only; every other format uses Docling's standard backend. ZIP-based files are
+refused when their total uncompressed size exceeds `MAX_UPLOAD_BYTES`; images above a pixel cap
+are refused. Formats without pages (everything except pdf, pptx, xlsx and images) store
+`page_no`, `bbox` and chunk `region` as NULL; their position is the item's `stable_ref` and
+`reading_order`.
+**Why:** a spike in the dev container (Docling 2.150.1) converted and chunked one sample of each
+listed format with our own converter, `extract_parsed_items` and the chunker, with no new
+dependency: headings, lists, tables, code and formulas came through, pptx slides as `chapter`
+groups and xlsx sheets as `sheet` groups (both already seeded). Images took about 15 s (OCR).
+**Rejected:** odt/ods/odp for now, because they need the `odfdo` package and its license is not
+yet checked against Apache-2.0. Rejected: doc, ppt, xls and rtf, because they need LibreOffice in
+the image. Rejected: audio and video, because they need ASR models and ffmpeg. Rejected: USPTO
+and XBRL XML (no sample tested, and `.xml` is ambiguous between them), email, iWork, AFP, EBCDIC,
+METS and Docling JSON/DocLang. Rejected: trusting the extension alone, because a renamed file
+would reach a parser that does not expect it. Rejected: converting every format to PDF first to
+get page coordinates, because it needs LibreOffice and adds a lossy step.
+**Trade-off accepted:** most new formats have no page coordinates, so a reader cannot be shown
+the position on a page image; highlighting must work on the item text instead. Text formats are
+checked only for UTF-8, so a text file of the wrong kind is caught by Docling, not by us.
+**How we'd know this was wrong:** a listed format fails on real files that the samples did not
+cover, uploads of excluded formats are common, or Docling detects a different format than the
+extension chose.
+
 ## Debug drill
 
 
