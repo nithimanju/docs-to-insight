@@ -22,6 +22,26 @@ This starts the CPU embedder (`cpu-1.9`). For the GPU embedder, add the GPU over
 docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml -f docker/dev/docker-compose.gpu.yml --env-file .env up -d embed
 (`docker-compose.gpu.yml` switches `embed` to image `86-1.9`, built for compute capability 8.6 GPUs such as the RTX 30xx; other GPUs need their own tag, see the TEI docs. Always list `docker-compose-embed.yml` whenever you use the GPU overlay: on its own the overlay would create an incomplete `embed` service.)
 
+**Document read APIs and MCP tools (DOC-16):**
+Three read operations, available both as REST routes for any client and as an MCP server for any MCP-capable agent. The MCP server is at `http://localhost:8000/mcp` (streamable HTTP, stateless, JSON responses; no auth yet). To add it to an agent, for example Claude Code:
+claude mcp add --transport http docs-to-insight http://localhost:8000/mcp
+By default only localhost Host/Origin headers are accepted. To let an agent in another container connect, add the name it uses to `MCP_ALLOWED_HOSTS` (and `MCP_ALLOWED_ORIGINS` for browser clients), e.g. `MCP_ALLOWED_HOSTS=127.0.0.1:*,localhost:*,[::1]:*,doc-intel-dev:*`.
+1. Find the document: `GET /documents?name=brake&after=0&limit=50` (MCP `list_document`). Returns `documents` and `next_after`; pass `next_after` as `after` for the next page, `null` means no more.
+2. Check its size: `GET /documents/{parsed_document_id}/metadata` (MCP `fetch_doc_metadata`). Returns name, `source_path`, `sha256`, MIME type, `size_bytes`, `item_count`, `text_chars`, created by/date, and the linked `document_id` and status. Decide full vs paginated on `item_count`/`text_chars`, not `size_bytes`.
+3. Read it: `GET /documents/{parsed_document_id}/content?is_paginated=true&after=-1&limit=100` (MCP `fetch_doc_content`). Items in `reading_order` with `stable_ref`, `content_type`, `spoken`, `text`, `parent_id`, `heading_path`, `page_no`, `bbox`; pass `next_after` as `after`. `is_paginated=false` returns the whole document.
+
+Only documents with content at `PARSED_CONTENT_VERSION` and an active row under the current index version are visible; others return 404.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `PARSED_CONTENT_VERSION` | `1` | Version of the parsed content ingest writes and the read APIs serve. Raise it when a parsing change alters the stored content. |
+| `READ_LIST_DEFAULT_LIMIT` / `READ_LIST_MAX_LIMIT` | `50` / `200` | List page size. |
+| `READ_CONTENT_DEFAULT_LIMIT` / `READ_CONTENT_MAX_LIMIT` | `100` / `1000` | Content page size (full mode has no limit). |
+| `READ_CACHE_MAX_ENTRIES` | `512` | Size of the in-process read cache. |
+| `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | localhost only | Host and Origin headers the MCP server accepts. |
+
+The cache lives in the API process: an ingest clears it, but a deactivation through `del_document` (another process) shows only after an API restart, and with several API workers each keeps its own cache (Redis: DOC-17).
+
 ## Results
 
 Baseline = dense retrieval only: cosine top-20 over pgvector, no hybrid search, no reranking, no query transform (decisions.md 2026-11-15, 2026-11-30). Every later technique is measured against the baseline row. Rows are never removed.
