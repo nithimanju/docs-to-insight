@@ -55,6 +55,8 @@ def test_upload_runs_the_whole_pipeline(client: TestClient, calls: dict[str, Any
         "chunk_count": 2,
         "embedded_count": 1,
         "errors": [{"chunk_id": 2, "error": "embed_rejected"}],
+        "sha256": "ab" * 32,
+        "source_path": "originals/ab/x.pdf",
     }
     assert calls["stream_name"] == "a.pdf"
     assert calls["stream_bytes"] == PDF

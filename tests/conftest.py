@@ -82,6 +82,11 @@ def ingest_pipeline(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> N
     def fake_finish(run: Any, status: Any, elapsed: float) -> None:
         calls["finish_status"] = status.name
 
+    def fake_store(content: bytes) -> Any:
+        calls["stored_bytes"] = content
+        return SimpleNamespace(sha256="ab" * 32, relative_path="originals/ab/x.pdf", reused=False)
+
+    monkeypatch.setattr(svc, "store_original", fake_store)
     monkeypatch.setattr(svc, "convert_document", fake_convert)
     monkeypatch.setattr(svc, "chunk_docling_document", lambda conv: document)
     monkeypatch.setattr(svc, "embed_documents", lambda texts, ids: [[0.1], None])

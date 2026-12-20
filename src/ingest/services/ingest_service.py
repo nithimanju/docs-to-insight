@@ -21,6 +21,7 @@ from src.ingest.docling.chunker import chunk_docling_document
 from src.ingest.docling.converter import convert_document
 from src.ingest.docling.models import DocumentRecord
 from src.ingest.dto.ingest_dto import IngestMetadata, IngestResult
+from src.ingest.storage.original_store import store_original
 from src.persistance.document_repo import document_exists, insert_document
 from src.persistance.index_repo import (
     finish_index_run,
@@ -62,6 +63,14 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     created_by = meta.created_by
 
     started = time.perf_counter()
+    # Decision 2026-12-20: keep the original before anything can reject or fail it.
+    original = store_original(content)
+    logger.info(
+        "original sha256=%s path=%s reused=%s",
+        original.sha256,
+        original.relative_path,
+        original.reused,
+    )
     _reject_duplicate(filename)  # cheap: before the slow conversion
     document = _convert_and_chunk(content, filename)
     embedded = _embed_chunks(document)
@@ -85,6 +94,8 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
         chunk_count=len(document.chunks),
         embedded_count=embedded,
         errors=list(document.errors),
+        sha256=original.sha256,
+        source_path=original.relative_path,
     )
 
 

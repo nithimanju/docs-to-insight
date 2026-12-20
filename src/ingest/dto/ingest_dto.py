@@ -27,3 +27,5 @@ class IngestResult(BaseModel):
     chunk_count: int
     embedded_count: int
     errors: list[Any]
+    sha256: str  # of the uploaded bytes (decision 2026-12-20)
+    source_path: str  # stored original, relative to DOCS_HOME

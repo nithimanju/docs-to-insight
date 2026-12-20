@@ -62,6 +62,11 @@ DOCLING_LAYOUT_BATCH_SIZE: int = int(os.getenv("DOCLING_LAYOUT_BATCH_SIZE", "4")
 DOCLING_TABLE_BATCH_SIZE: int = int(os.getenv("DOCLING_TABLE_BATCH_SIZE", "4"))
 DOCLING_OCR_BATCH_SIZE: int = int(os.getenv("DOCLING_OCR_BATCH_SIZE", "4"))
 
+# Original document storage (decision 2026-12-20). Server setting only: never taken
+# from a request. A relative value is resolved against the repo root.
+_DOCS_HOME_RAW = Path(os.getenv("DOCS_HOME", "data/docs_home"))
+DOCS_HOME: str = str(_DOCS_HOME_RAW if _DOCS_HOME_RAW.is_absolute() else _REPO_ROOT / _DOCS_HOME_RAW)
+
 # Database configuration
 POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
 POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "postgres")
