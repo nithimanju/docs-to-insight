@@ -27,6 +27,8 @@ class FakeCursor:
         if text.startswith("UPDATE document SET"):
             self.conn.updated = True
             self._rows = [(i,) for i in range(1, self.conn.documents + 1)]
+        elif text.startswith("SELECT DISTINCT parsed_document_id"):
+            self._rows = [(10,), (20,)]
         elif text.startswith("UPDATE "):
             self.conn.child_updates.append(text.split()[1])
         elif text.startswith("SELECT count(*) FROM document_chunk"):
@@ -151,3 +153,23 @@ def test_unmatched_names_are_reported(use_conn, capsys):
     use_conn(FakeConn(documents=1))
     dd.main(["--document-name", "a.pdf", "--document-name", "b.pdf"])
     assert "matched no active document" in capsys.readouterr().out
+
+
+def test_yes_bumps_the_read_cache_counters_after_commit(use_conn, monkeypatch):
+    from src.cache.read_cache import InProcessCache
+
+    cache = InProcessCache(10)
+    monkeypatch.setattr(dd, "build_read_cache", lambda: cache)
+    use_conn(FakeConn())
+    dd.main(["--yes"])
+    assert [cache.generation(n) for n in ("list:", "doc:10:", "doc:20:", "doc:30:")] == [1, 1, 1, 0]
+
+
+def test_dry_run_leaves_the_read_cache_alone(use_conn, monkeypatch):
+    from src.cache.read_cache import InProcessCache
+
+    cache = InProcessCache(10)
+    monkeypatch.setattr(dd, "build_read_cache", lambda: cache)
+    use_conn(FakeConn())
+    dd.main([])
+    assert cache.generation("list:") == 0

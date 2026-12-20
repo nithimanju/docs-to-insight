@@ -26,6 +26,7 @@ from typing import Any
 
 import psycopg
 
+from src.cache.read_cache import build_read_cache
 from src.config.postgres import config
 
 CHILD_TABLES = ("document_chunk", "document_confidence")
@@ -61,6 +62,26 @@ def count_targets(conn: psycopg.Connection, names: list[str] | None = None) -> C
         )
         confidences = cur.fetchone()[0]
     return Counts(documents, chunks, confidences)
+
+
+def parsed_ids_of_active(conn: psycopg.Connection, names: list[str] | None = None) -> list[int]:
+    """parsed_document_ids of the active documents a deactivation would change."""
+    extra, params = _and_names(names)
+    with conn.cursor() as cur:
+        cur.execute(
+            "SELECT DISTINCT parsed_document_id FROM document "
+            f"WHERE active AND parsed_document_id IS NOT NULL{extra}",
+            params,
+        )
+        return [row[0] for row in cur.fetchall()]
+
+
+def clear_read_cache(parsed_document_ids: list[int]) -> None:
+    """Make the API's read cache drop the list and these documents (decisions.md, DOC-17)."""
+    cache = build_read_cache()
+    cache.bump("list:")
+    for parsed_document_id in parsed_document_ids:
+        cache.bump(f"doc:{parsed_document_id}:")
 
 
 def deactivate_documents(
@@ -119,12 +140,14 @@ def main(argv: list[str] | None = None) -> int:
             print("dry run; pass --yes to deactivate")
             return 0
         try:
+            parsed_ids = parsed_ids_of_active(conn, args.names)
             deactivate_documents(conn, args.names)
             after = count_targets(conn, args.names)
             conn.commit()
         except Exception:
             conn.rollback()
             raise
+        clear_read_cache(parsed_ids)
         print(f"active after:  {after.documents} document(s), {after.chunks} chunk(s), "
               f"{after.confidences} confidence row(s)")
     return 0

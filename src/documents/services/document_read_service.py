@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
-from src.cache.read_cache import InProcessCache, ReadCache
+from typing import TypeVar
+
+from pydantic import BaseModel
+
+from src.cache.read_cache import ReadCache, build_read_cache
 from src.config import settings
 from src.config.index_settings import get_index_setting
 from src.config.postgres import connect
@@ -17,8 +21,9 @@ from src.persistance import document_read_repo
 from src.persistance.index_repo import is_index_version_present
 
 _LIST_PREFIX = "list:"
+_M = TypeVar("_M", bound=BaseModel)
 
-cache: ReadCache = InProcessCache(settings.READ_CACHE_MAX_ENTRIES)
+cache: ReadCache = build_read_cache()
 
 
 class DocumentNotFoundError(LookupError):
@@ -53,13 +58,25 @@ def _doc_prefix(parsed_document_id: int) -> str:
     return f"doc:{parsed_document_id}:"
 
 
+def _cached(key: str | None, model: type[_M]) -> _M | None:
+    if key is None or (hit := cache.get(key)) is None:
+        return None
+    return model.model_validate_json(hit)
+
+
+def _store(key: str | None, value: BaseModel) -> None:
+    if key is not None:
+        cache.set(key, value.model_dump_json())
+
+
 def list_document(name_query: str = "", after: int = 0, limit: int | None = None) -> DocumentList:
     limit = settings.READ_LIST_DEFAULT_LIMIT if limit is None else limit
     _check_limit(limit, settings.READ_LIST_MAX_LIMIT)
     if after < 0:
         raise InvalidReadRequestError("after must be 0 or greater")
-    key = f"{_LIST_PREFIX}{name_query}\x00{after}\x00{limit}"
-    if (hit := cache.get(key)) is not None:
+    gen = cache.generation(_LIST_PREFIX)
+    key = None if gen < 0 else f"{_LIST_PREFIX}g{gen}:{name_query}\x00{after}\x00{limit}"
+    if (hit := _cached(key, DocumentList)) is not None:
         return hit
 
     index_version_id = _current_index_version_id()
@@ -75,13 +92,14 @@ def list_document(name_query: str = "", after: int = 0, limit: int | None = None
         documents=[DocumentSummary(**row) for row in page],
         next_after=page[-1]["parsed_document_id"] if len(rows) > limit else None,
     )
-    cache.set(key, result)
+    _store(key, result)
     return result
 
 
 def fetch_doc_metadata(parsed_document_id: int) -> DocumentMetadata:
-    key = f"{_doc_prefix(parsed_document_id)}meta"
-    if (hit := cache.get(key)) is not None:
+    gen = cache.generation(_doc_prefix(parsed_document_id))
+    key = None if gen < 0 else f"{_doc_prefix(parsed_document_id)}g{gen}:meta"
+    if (hit := _cached(key, DocumentMetadata)) is not None:
         return hit
 
     index_version_id = _current_index_version_id()
@@ -95,7 +113,7 @@ def fetch_doc_metadata(parsed_document_id: int) -> DocumentMetadata:
     if row is None:
         raise DocumentNotFoundError(parsed_document_id)
     result = DocumentMetadata(**row)
-    cache.set(key, result)
+    _store(key, result)
     return result
 
 
@@ -112,8 +130,9 @@ def fetch_doc_content(
         _check_after(after)
     else:
         after, limit = -1, None
-    key = f"{_doc_prefix(parsed_document_id)}content:{after}:{limit}"
-    if (hit := cache.get(key)) is not None:
+    gen = cache.generation(_doc_prefix(parsed_document_id))
+    key = None if gen < 0 else f"{_doc_prefix(parsed_document_id)}g{gen}:content:{after}:{limit}"
+    if (hit := _cached(key, DocumentContent)) is not None:
         return hit
 
     fetch_doc_metadata(parsed_document_id)  # same visibility rule as list and metadata
@@ -129,12 +148,12 @@ def fetch_doc_content(
             page[-1]["reading_order"] if limit is not None and len(rows) > limit else None
         ),
     )
-    cache.set(key, result)
+    _store(key, result)
     return result
 
 
 def clear_cache_for_document(parsed_document_id: int | None) -> None:
     """Call after an ingest or deactivation: the list changes, and so may this document."""
-    cache.delete_prefix(_LIST_PREFIX)
+    cache.bump(_LIST_PREFIX)
     if parsed_document_id is not None:
-        cache.delete_prefix(_doc_prefix(parsed_document_id))
+        cache.bump(_doc_prefix(parsed_document_id))
