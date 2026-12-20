@@ -6,12 +6,13 @@ import asyncio
 from datetime import UTC, datetime
 from typing import Any
 
+import fakeredis
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from mcp.server.mcpserver.exceptions import ToolError
 
-from src.cache.read_cache import InProcessCache
+from src.cache.read_cache import InProcessCache, ValkeyCache
 from src.documents import mcp_tools
 from src.documents.routers import document_router
 from src.documents.services import document_read_service as svc
@@ -142,6 +143,49 @@ def test_clearing_a_document_drops_its_cached_content(repo: dict[str, Any]) -> N
     svc.clear_cache_for_document(1)
     svc.fetch_doc_content(1, False)
     assert repo["calls"] > calls
+
+
+def _valkey(server: fakeredis.FakeServer) -> ValkeyCache:
+    client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    return ValkeyCache("redis://unused", 60, "dti:v2:", client=client)
+
+
+def test_clear_through_one_process_is_seen_by_another(
+    repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    server = fakeredis.FakeServer()
+    api, cli = _valkey(server), _valkey(server)
+    monkeypatch.setattr(svc, "cache", api)
+
+    svc.list_document("d", 0, 10)
+    svc.list_document("d", 0, 10)
+    assert repo["calls"] == 1
+
+    repo["visible"].add(6)
+    monkeypatch.setattr(svc, "cache", cli)
+    svc.clear_cache_for_document(6)
+    monkeypatch.setattr(svc, "cache", api)
+
+    assert svc.list_document("d", 0, 10).documents[-1].parsed_document_id == 6
+    assert repo["calls"] == 2
+
+
+def test_unavailable_cache_still_reads_from_the_database(
+    repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Down:
+        def get(self, key): raise AssertionError("must not read")
+        def set(self, key, value): raise AssertionError("must not write")
+        def generation(self, name): return -1
+        def bump(self, name): pass
+
+    monkeypatch.setattr(svc, "cache", Down())
+    svc.list_document("d", 0, 10)
+    svc.list_document("d", 0, 10)
+    svc.fetch_doc_metadata(1)
+    svc.fetch_doc_metadata(1)
+
+    assert repo["calls"] == 4
 
 
 # --- REST -----------------------------------------------------------------------------

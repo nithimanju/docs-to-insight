@@ -1,0 +1,15 @@
+services:
+  cache:
+    image: valkey/valkey:9.2.2-alpine
+    container_name: doc-intel-cache
+    command: valkey-server --save "" --appendonly no --maxmemory 256mb --maxmemory-policy allkeys-lru
+    ports:
+      - "127.0.0.1:6379:6379"
+    networks: [doc_intel_network]
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 10s
+      retries: 5
+networks:
+  doc_intel_network:
+    name: doc_intel_network

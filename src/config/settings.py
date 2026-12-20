@@ -119,6 +119,9 @@ READ_LIST_MAX_LIMIT: int = int(os.getenv("READ_LIST_MAX_LIMIT", "200"))
 READ_CONTENT_DEFAULT_LIMIT: int = int(os.getenv("READ_CONTENT_DEFAULT_LIMIT", "100"))
 READ_CONTENT_MAX_LIMIT: int = int(os.getenv("READ_CONTENT_MAX_LIMIT", "1000"))
 READ_CACHE_MAX_ENTRIES: int = int(os.getenv("READ_CACHE_MAX_ENTRIES", "512"))
+CACHE_BACKEND: str = os.getenv("CACHE_BACKEND", "memory")
+CACHE_URL: str = os.getenv("CACHE_URL", "redis://cache:6379/0")
+CACHE_TTL_SECONDS: int = int(os.getenv("CACHE_TTL_SECONDS", "86400"))
 
 MCP_ALLOWED_HOSTS: list[str] = [
     h.strip()

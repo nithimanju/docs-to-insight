@@ -1792,6 +1792,36 @@ text and must stay on localhost until auth exists. Clients should decide full vs
 reads dominating latency despite the cache; a client needing random access (seek to a
 section) that a forward-only cursor cannot serve.
 
+## [2026-12-20] Shared read cache on Valkey, with generation counters and DB fallback (DOC-17)
+**Chose:** a Valkey container (`valkey/valkey:9.2.2-alpine`, BSD-3-Clause) in a new
+`docker/dev/docker-compose-cache.yml`, reached with `redis-py` 8.2.1 (MIT; Valkey speaks the
+same protocol). No persistence; `maxmemory` with `allkeys-lru`; health check; no host port beyond
+`127.0.0.1`. A `ValkeyCache` implements the DOC-16 `ReadCache` interface, picked by
+`CACHE_BACKEND=memory|valkey` (default `memory`) with `CACHE_URL` and `CACHE_TTL_SECONDS`.
+Values are stored as JSON of the response model and rebuilt on read. Keys are
+`dti:v{PARSED_CONTENT_VERSION}:...` because Valkey outlives restarts and a version bump must not
+read old keys. Clearing uses generation counters instead of deleting by prefix: one counter for
+the list and one per document, each part of its keys; clearing is one `INCR`, and orphaned keys
+expire by TTL. `del_document` bumps the same counters, so a CLI deactivation now reaches the API.
+If Valkey is unreachable or errors, the call is logged at ERROR and served from the database
+(reads skip the cache, clears are logged as missed).
+**Rejected:** Redis 8 (tri-licensed RSALv2/SSPLv1/AGPLv3 since 8.0, BSD only up to 7.2; Valkey
+avoids tracking a copyleft licence for the same protocol); `SCAN` + `UNLINK` by prefix (walks the
+whole keyspace on every ingest); returning 503 when the cache is down (the cache is an
+optimisation, the database is the source of truth); pickling objects (unsafe to load and tied to
+Python class layout).
+**Trade-off accepted:** one more container, and a network round-trip on each cache read instead
+of a memory lookup. A clear that fails while Valkey is down leaves stale entries until their TTL,
+so `CACHE_TTL_SECONDS` bounds staleness. Generation counters leave orphaned keys in memory until
+TTL or LRU eviction.
+**How we'd know this was wrong:** measured cached reads through Valkey not faster than the
+database read they replace; stale list results after an ingest or CLI deactivation; Valkey
+memory filling with orphaned keys faster than TTL clears them.
+Sources: Redis licences https://redis.io/legal/licenses/ ; Redis 8 AGPL
+https://www.theregister.com/2025/05/01/redis_returns_to_open_source/ ; Valkey image tags on
+Docker Hub `valkey/valkey`; package metadata of `redis` 8.2.1 (MIT) and `fakeredis` 2.41.0
+(BSD-3-Clause, used only in tests).
+
 ## Debug drill
 
 

@@ -22,6 +22,10 @@ This starts the CPU embedder (`cpu-1.9`). For the GPU embedder, add the GPU over
 docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml -f docker/dev/docker-compose.gpu.yml --env-file .env up -d embed
 (`docker-compose.gpu.yml` switches `embed` to image `86-1.9`, built for compute capability 8.6 GPUs such as the RTX 30xx; other GPUs need their own tag, see the TEI docs. Always list `docker-compose-embed.yml` whenever you use the GPU overlay: on its own the overlay would create an incomplete `embed` service.)
 
+**Read cache (Valkey):**
+docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-cache.yml --env-file .env up -d cache
+Then set `CACHE_BACKEND=valkey` in `.env` and recreate the `dev` container.
+
 **Document read APIs and MCP tools (DOC-16):**
 Three read operations, available both as REST routes for any client and as an MCP server for any MCP-capable agent. The MCP server is at `http://localhost:8000/mcp` (streamable HTTP, stateless, JSON responses; no auth yet). To add it to an agent, for example Claude Code:
 claude mcp add --transport http docs-to-insight http://localhost:8000/mcp
@@ -37,10 +41,13 @@ Only documents with content at `PARSED_CONTENT_VERSION` and an active row under 
 | `PARSED_CONTENT_VERSION` | `1` | Version of the parsed content ingest writes and the read APIs serve. Raise it when a parsing change alters the stored content. |
 | `READ_LIST_DEFAULT_LIMIT` / `READ_LIST_MAX_LIMIT` | `50` / `200` | List page size. |
 | `READ_CONTENT_DEFAULT_LIMIT` / `READ_CONTENT_MAX_LIMIT` | `100` / `1000` | Content page size (full mode has no limit). |
-| `READ_CACHE_MAX_ENTRIES` | `512` | Size of the in-process read cache. |
+| `READ_CACHE_MAX_ENTRIES` | `512` | Size of the in-process read cache (`CACHE_BACKEND=memory`). |
+| `CACHE_BACKEND` | `memory` | `memory` (per process) or `valkey` (shared). |
+| `CACHE_URL` | `redis://cache:6379/0` | Valkey address, used when `CACHE_BACKEND=valkey`. |
+| `CACHE_TTL_SECONDS` | `86400` | Lifetime of a cached value; bounds staleness if a clear is missed. |
 | `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` | localhost only | Host and Origin headers the MCP server accepts. |
 
-The cache lives in the API process: an ingest clears it, but a deactivation through `del_document` (another process) shows only after an API restart, and with several API workers each keeps its own cache (Redis: DOC-17).
+With `CACHE_BACKEND=valkey` the cache is shared by all API workers and the `del_document` CLI; with `memory` it is per process. If Valkey is down, reads are served from the database.
 
 ## Results
 
