@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any
 
 from docling.chunking import HybridChunker
 from docling.datamodel.document import ConversionResult
 from docling_core.transforms.chunker.tokenizer.huggingface import HuggingFaceTokenizer
-from docling_core.types.doc import DocItemLabel, TableItem
+from docling_core.types.doc import DocItemLabel, GroupLabel, TableItem
 from docling_core.types.doc.document import DoclingDocument
 from transformers import AutoTokenizer
 
@@ -19,12 +20,15 @@ from src.config.settings import (
     INDEX_VERSION_ID,
 )
 from src.ingest.docling.converter import ConversionOutput
-from src.ingest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord
+from src.ingest.docling.models import ChunkRecord, ChunkRegion, DocumentRecord, ParsedItem
 from src.utils.logger import logger
 
 
 def _label_value(label: Any) -> str:
     return getattr(label, "value", str(label))
+
+
+_GROUP_LABELS = frozenset(g.value for g in GroupLabel)
 
 
 def _derive_chunk_type(doc_items: list[Any]) -> str:
@@ -159,7 +163,78 @@ def _build_chunk_record(
         regions=_regions_from_doc_items(doc_items),
         source_hash=source_hash,
         embedding_vector=None,
+        item_refs=[ref for item in doc_items if (ref := getattr(item, "self_ref", None))],
     )
+
+
+def _item_text(item: Any, doc: DoclingDocument) -> str:
+    text = getattr(item, "text", None)
+    if isinstance(text, str):
+        return text
+    if isinstance(item, TableItem):
+        return item.export_to_markdown(doc=doc)
+    caption = getattr(item, "caption_text", None)
+    return caption(doc) if callable(caption) else ""
+
+
+_ROOT_REF = "#/body"
+_SECTION_NUMBER = re.compile(r"^\s*(\d+(\.\d+)*[.)]?|[IVXLC]+[.)]|[A-Z][.)])\s")
+_HEADING_LABELS = (DocItemLabel.TITLE.value, DocItemLabel.SECTION_HEADER.value)
+
+
+def _promoted_title_ref(entries: list[tuple[Any, str]]) -> str | None:
+    """Ref of a leading unnumbered section header to treat as the title, if the doc has none."""
+    if any(label == DocItemLabel.TITLE.value for _, label in entries):
+        return None
+    for item, label in entries:
+        if label in _GROUP_LABELS:
+            continue
+        text = getattr(item, "text", "") or ""
+        if label == DocItemLabel.SECTION_HEADER.value and not _SECTION_NUMBER.match(text):
+            return item.self_ref
+        return None
+    return None
+
+
+def _heading_level(item: Any, label: str, title_ref: str | None) -> int:
+    if label == DocItemLabel.TITLE.value or item.self_ref == title_ref:
+        return 0
+    return int(getattr(item, "level", 1) or 1)
+
+
+def extract_parsed_items(doc: DoclingDocument) -> list[ParsedItem]:
+    """Every Docling item and group in reading order, with the headings above it."""
+    entries = [
+        (item, _label_value(getattr(item, "label", None)))
+        for item, _ in doc.iterate_items(with_groups=True)
+        if item.self_ref != _ROOT_REF
+    ]
+    title_ref = _promoted_title_ref(entries)
+    items: list[ParsedItem] = []
+    headings: list[tuple[int, str]] = []
+    for item, label in entries:
+        is_group = label in _GROUP_LABELS
+        text = "" if is_group else _item_text(item, doc)
+        prov = (getattr(item, "prov", None) or [None])[0]
+        parent_ref = getattr(getattr(item, "parent", None), "cref", None)
+        is_heading = label in _HEADING_LABELS
+        if is_heading:
+            level = _heading_level(item, label, title_ref)
+            headings = [h for h in headings if h[0] < level]
+        items.append(
+            ParsedItem(
+                stable_ref=item.self_ref,
+                label=label,
+                text=text,
+                heading_path=[h[1] for h in headings],
+                page_no=int(prov.page_no) if prov is not None else None,
+                bbox=_bbox_dict(prov.bbox) if prov is not None else None,
+                parent_ref=None if parent_ref == _ROOT_REF else parent_ref,
+            )
+        )
+        if is_heading:
+            headings.append((level, text))
+    return items
 
 
 def chunk_docling_document(conversion: ConversionOutput) -> DocumentRecord:
@@ -225,6 +300,7 @@ def chunk_docling_document(conversion: ConversionOutput) -> DocumentRecord:
         end_time=conversion.end_time,
         source_hash=source_hash,
         chunks=chunks,
+        parsed_items=extract_parsed_items(doc),
     )
     logger.info(
         "Document %s status=%s chunks=%s",

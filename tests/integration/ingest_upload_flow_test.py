@@ -121,7 +121,7 @@ def test_unique_violation_at_insert_is_a_409_and_the_run_is_marked_failed(
 ) -> None:
     import psycopg.errors
 
-    def duplicate(doc: Any, document_source: str, created_by: str) -> Any:
+    def duplicate(doc: Any, document_source: str, created_by: str, **parsed: Any) -> Any:
         raise psycopg.errors.UniqueViolation("uq_document_version_hash_active")
 
     monkeypatch.setattr(svc, "insert_document", duplicate)

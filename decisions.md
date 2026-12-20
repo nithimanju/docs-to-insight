@@ -1579,6 +1579,144 @@ path `/data/docs_home`; the only setting is `DOCS_HOST_HOME`, the host folder Do
 there (unset = the `doc_intel_docs_home` volume). Trade-off: running the app outside Docker writes
 to `/data/docs_home` on that machine (`C:\data\docs_home` on Windows).
 
+## [2026-12-20] Schema for the raw document and its parsed structure (DOC-13)
+**Chose:** one Alembic migration (raw SQL, after `f1b4d8a3c5e7`) adding:
+- `parsed_document`: where the original file is, nothing more. `parsed_document_id SERIAL PK`,
+  `name VARCHAR(255)` (the filesystem name limit; `VARCHAR(n)` stores only the actual length),
+  `source TEXT` relative to DOCS_HOME, `sha VARCHAR(64) UNIQUE`, `mime_type VARCHAR(100)`,
+  `size_bytes BIGINT`, `current_version INTEGER NOT NULL DEFAULT 1`. No parser or status columns:
+  processing status stays on `document`, and the parser of a version is traced through
+  `document -> index_run -> index_version -> parser`.
+- `parsed_content_type`: `parsed_content_type_id SERIAL PK`, `content_type VARCHAR(50) UNIQUE`,
+  `spoken BOOLEAN`, seeded with all 31 `DocItemLabel` values of docling-core 2.108.0; `spoken = false` for
+  `page_header`, `page_footer`, `picture`, `chart`, `marker` and `empty_value`.
+- `parsed_content`: one row per document item per parse version. `parsed_content_id BIGSERIAL PK`,
+  `parsed_document_id` (CASCADE), `version INTEGER`, `parsed_content_type_id`, `content TEXT`,
+  `reading_order INTEGER`, `stable_ref VARCHAR(100)` (Docling `self_ref`, stored without a
+  prefix), `parent_id` -> `parsed_content` NULL, `heading_path JSONB` (ancestor headings from the
+  top, in order; no separate level column), `page_no INTEGER` NULL, `bbox JSONB` NULL,
+  `content_hash VARCHAR(64)`. UNIQUE (parsed_document_id, version, reading_order) and
+  (parsed_document_id, version, stable_ref); index on (parent_id).
+- `document_chunk_content_map`: `chunk_id` -> `document_chunk` (CASCADE), `parsed_content_id` ->
+  `parsed_content` (CASCADE), `ordinal SMALLINT`; UNIQUE (chunk_id, parsed_content_id).
+- `document.parsed_document_id` -> `parsed_document`, nullable, ON DELETE RESTRICT.
+Every table carries the repo's audit columns. Versioning: a re-parse inserts all rows of the new
+version, then sets `current_version`, in one transaction; readers select
+`version = current_version`. A reference outside the database (Shrusmi) is built by the API as
+`{parsed_document_id}:v{version}:{stable_ref}`. No ORM: a dataclass in `src/vo/parsed_vo.py`;
+repository functions come with the ingest issue.
+**Rejected:** UUID keys, because every other table uses integer keys. Rejected: storing a
+document prefix in `stable_ref`, because the composite unique key already scopes it and a prefix
+repeats two columns. Rejected: `heading_level`, because the author chose the heading path; a
+heading's level is the length of its path. Rejected: parser and status columns on
+`parsed_document` (see above). Rejected: storing Docling JSON.
+**Trade-off accepted:** `parsed_content` grows by one row per item per version. Skipped heading
+levels (a level-1 heading followed directly by a level-3 one) are not visible from the path
+alone. Existing documents keep `parsed_document_id` NULL until re-ingested. Tracing the parser
+of a version needs the `document` join.
+**How we'd know this was wrong:** the reading view needs a Docling field we didn't store, a
+reader sees a mix of two versions, or ingest time grows noticeably from the extra inserts.
+
+## [2026-12-20] Ingest: embed in parallel with opening the run and writing parsed content
+**Chose:** in `ingest_document`, after conversion and chunking, run two tasks on a
+`ThreadPoolExecutor(max_workers=2)`:
+- A: `_embed_chunks(document)`.
+- B: `_start_index_run(...)`, then insert `parsed_document` (reused by `sha` if it exists,
+  keeping its `current_version`) and that version's `parsed_content` rows, in their own
+  transaction; content rows are skipped if the version already has them.
+Wait for both. Then `_store_document`, which in its one transaction also writes
+`document.parsed_document_id` and `document_chunk_content_map` (needs the new `chunk_id`s), then
+`_close_index_run(COMPLETED)`. `_store_document` cannot overlap A: it writes each chunk's
+`embedding_vector`. If either task fails, wait for the other, close an opened run as FAILURE, and
+re-raise the first error. The chunker additionally returns the Docling items (ref, label, text,
+heading path, page, bbox, parent) and each chunk's source item refs. Each repo call opens its own
+connection, so threads share none.
+**Rejected:** running `_store_document` in the second thread, because the vectors do not exist
+yet. Rejected: `asyncio`, because the service and the psycopg repos are synchronous and a rewrite
+isn't justified for two overlapping steps. Rejected: writing parsed content in the document
+transaction, because the raw parse is keyed by `sha` and should survive a failed document insert
+so a retry reuses it.
+**Trade-off accepted:** the saving is only the time of opening the run plus the parsed inserts,
+likely under a second against a conversion that takes far longer; per-step timings are logged to
+check it. Parsed rows can exist for a document whose insert failed. Bumping `current_version` on
+a parser change is left to a later issue.
+**How we'd know this was wrong:** logged timings show no gain, a run stays RUNNING after a failed
+task, or a document's chunk map points at another version's content.
+
+## [2026-12-20] Embed TEI batches concurrently, keeping result order (superseded: removed, see end of entry)
+**Chose:** `_embed_all` in `src/embed/client.py` submits each batch (with its precomputed `ids`
+slice) to a `ThreadPoolExecutor(max_workers=EMBEDDING_CONCURRENCY)` and collects results with
+`executor.map`, which returns them in submission order, so output and ids stay aligned with the
+input. One `requests.Session` per thread via `threading.local`, because requests does not
+guarantee a Session is thread-safe (https://github.com/psf/requests/issues/2766). New setting
+`EMBEDDING_CONCURRENCY` (default 4; `1` reproduces the old sequential behaviour). The first
+`EmbeddingFailedError` cancels batches not yet started and is re-raised. The one-by-one retry of
+a rejected batch stays sequential inside `_embed_batch`. The setting is not part of the index
+version, because it changes speed, not vectors.
+**Rejected:** one shared Session (thread safety above). Rejected: `asyncio`/`httpx`, because it
+adds a dependency and the rest of the client is synchronous. Rejected: larger batches instead,
+because `EMBEDDING_BATCH_SIZE` is bounded by TEI's `--max-client-batch-size` and token limits
+(https://huggingface.co/docs/text-embeddings-inference/cli_arguments), while TEI already
+batches concurrent requests server-side.
+**Trade-off accepted:** gain is unverified and depends on hardware: on a CPU-only TEI it may be
+small, and concurrency can trigger 429s (already retried with backoff). Batches in flight when
+one fails still complete their HTTP call. To be measured on a real document at concurrency 1 vs 4.
+**How we'd know this was wrong:** no throughput gain at 4, frequent 429 retries, or any
+vector-to-id misalignment in tests or retrieval.
+**Amended 2026-12-20 (author):** the pool is one `ThreadPoolExecutor` per process, created on
+first use, not one per call, and each worker thread keeps its `Session` for the process's life.
+Reason: FastAPI already runs sync endpoints on a thread pool, so a pool per call let concurrent
+uploads multiply the requests sent to TEI with no total bound, and gave up connection reuse.
+Now `EMBEDDING_CONCURRENCY` caps in-flight TEI requests across all callers; extra batches queue.
+Moving ingest to a job queue is left to its own issue.
+**Amended 2026-12-20 (measured):** default `EMBEDDING_CONCURRENCY` is now 1. Benchmark: 128 real
+chunks from `document_chunk`, batch size 32, harrier-oss-v1-270m float32, TEI 1.9
+(`MAX_BATCH_TOKENS=4096`), best of 3 runs, seconds:
+
+| Concurrency | CPU (`cpu-1.9`) | GPU (`86-1.9`, RTX 3050 Laptop 4 GB) |
+|---|---|---|
+| 1 | 115.9 | 6.77 |
+| 2 | 130.0 | 7.29 |
+| 3 | — | 7.61 |
+| 4 | 135.7 | 8.63 |
+| 8 | 135.7 | 8.91 |
+
+On both, parallel requests only queue inside TEI (one batch of at most 4096 tokens at a time)
+and compete for the same device, so 1 is fastest. The shared pool stays for setups where it can
+help (more TEI replicas, a larger `MAX_BATCH_TOKENS`); revisit the default if either changes.
+GPU is about 17x faster than CPU here.
+**Superseded 2026-12-20 (author):** the concurrent batching is removed; `_embed_all` sends
+batches one after another again and `EMBEDDING_CONCURRENCY` no longer exists. Reason: the table
+above, where one request at a time was fastest on both CPU and GPU, because TEI already batches
+and serves one batch at a time. The embed service runs `cpu-1.9` by default
+(`docker/dev/docker-compose-embed.yml`) and the GPU image `86-1.9` with `gpus: all` only when
+the `docker-compose.gpu.yml` overlay is used, so CPU and GPU setups never mix. Revisit only with
+several TEI replicas.
+
+## [2026-12-20] Parsed content: store Docling groups, and promote a leading unnumbered heading to title
+**Chose:** `extract_parsed_items` walks `doc.iterate_items(with_groups=True)` and stores every
+group except the root `#/body` as a `parsed_content` row (empty `content`, its `GroupLabel` as
+type), so `parent_id` links list items to their list, inline runs to their paragraph, and so on.
+A new migration seeds the 12 `GroupLabel` values of docling-core 2.107.0 (`unspecified`, `list`,
+`ordered_list`, `chapter`, `section`, `sheet`, `slide`, `form_area`, `key_value_area`,
+`comment_section`, `inline`, `picture_area`) with `spoken = false`: a group has no text of its
+own. Title: when the document has no `title` item and its first content item is a
+`section_header` whose text does not start with a section number (`1`, `1.2`, `IV.`, `A.`), that
+heading is treated as the title (level 0), so the numbered headings nest under it.
+**Why:** a test upload showed Docling's PDF pipeline labelling a large unnumbered title as a
+level-1 `section_header` (it sets levels from numbering), so `1 Introduction` replaced it in the
+heading path; and list items had `parent` = `#/groups/0`, which was not stored, so every
+`parent_id` was NULL.
+**Rejected:** inferring levels from bounding-box height (font size), because multi-line headings
+and scanned pages make it unreliable. Rejected: a new dependency for heading hierarchy, because
+the rule above covers the observed case. Rejected: flattening groups into their children,
+because the player then cannot tell which items form one list.
+**Trade-off accepted:** the title rule is a heuristic: an unnumbered first heading that is really
+a chapter heading becomes the parent of everything after it. Group rows add one row per list or
+inline run.
+**How we'd know this was wrong:** real documents show a chapter promoted to title, or a heading
+path missing the real title; readers stumble on empty group rows.
+
 ## Debug drill
 
 

@@ -8,6 +8,7 @@ S3 or API adapters, only need to produce ``(bytes, metadata)``. See the 2026-11-
 from __future__ import annotations
 
 import time
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from pathlib import PureWindowsPath
 from typing import Any
@@ -28,12 +29,15 @@ from src.persistance.index_repo import (
     insert_index_run,
     insert_index_version_if_not_exist,
 )
+from src.persistance.parsed_repo import save_parsed
 from src.utils.logger import logger
 from src.vo.catalog_vo import STATUS_COMPLETED, STATUS_FAILURE, STATUS_RUNNING, Status
 from src.vo.document_vo import Document
 from src.vo.index_vo import IndexRun
+from src.vo.parsed_vo import ParsedDocument
 
 MAX_UPLOAD_BYTES = 100 * 1024 * 1024
+PDF_MIME_TYPE = "application/pdf"
 _PDF_MAGIC = b"%PDF-"
 
 
@@ -72,9 +76,26 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
     )
     _reject_duplicate(filename)  # cheap: before the slow conversion
     document = _convert_and_chunk(content, filename)
-    embedded = _embed_chunks(document)
-    index_run = _start_index_run(document, created_by)
-    stored = _store_document(document, index_run, document_source, created_by, started)
+    parsed = ParsedDocument(
+        name=filename,
+        source=original.relative_path,
+        sha=original.sha256,
+        mime_type=PDF_MIME_TYPE,
+        size_bytes=len(content),
+        created_by=created_by,
+    )
+    embedded, index_run, content_ids = _embed_while_preparing(
+        document, parsed, created_by, started
+    )
+    stored = _store_document(
+        document,
+        index_run,
+        document_source,
+        created_by,
+        started,
+        parsed.parsed_document_id,
+        content_ids,
+    )
     _close_index_run(index_run, STATUS_COMPLETED, created_by, started)
 
     logger.info(
@@ -187,6 +208,61 @@ def _embed_chunks(document: DocumentRecord) -> int:
     return embedded
 
 
+def _timed(step: str, func: Any, *args: Any) -> Any:
+    step_started = time.perf_counter()
+    try:
+        return func(*args)
+    finally:
+        logger.info("step=%s elapsed_s=%.3f", step, time.perf_counter() - step_started)
+
+
+def _prepare_run_and_parsed(
+    document: DocumentRecord, parsed: ParsedDocument, created_by: str, started: float
+) -> tuple[IndexRun, dict[str, int]]:
+    """Open the index run, then save the parsed document and content; close the run on failure."""
+    index_run = _start_index_run(document, created_by)
+    try:
+        content_ids = save_parsed(parsed, document.parsed_items)
+    except Exception:
+        _fail_index_run(index_run, created_by, started)
+        raise
+    logger.info(
+        "parsed_document_id=%s version=%s contents=%s doc_id=%s",
+        parsed.parsed_document_id,
+        parsed.current_version,
+        len(content_ids),
+        document.doc_id,
+    )
+    return index_run, content_ids
+
+
+def _embed_while_preparing(
+    document: DocumentRecord, parsed: ParsedDocument, created_by: str, started: float
+) -> tuple[int, IndexRun, dict[str, int]]:
+    """Embed in one thread while the other opens the run and saves the parsed content."""
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        embed_future = pool.submit(_timed, "embed", _embed_chunks, document)
+        prepare_future = pool.submit(
+            _timed, "prepare", _prepare_run_and_parsed, document, parsed, created_by, started
+        )
+    prepare_error = prepare_future.exception()
+    if prepare_error is not None:
+        raise prepare_error
+    index_run, content_ids = prepare_future.result()
+    embed_error = embed_future.exception()
+    if embed_error is not None:
+        _fail_index_run(index_run, created_by, started)
+        raise embed_error
+    return embed_future.result(), index_run, content_ids
+
+
+def _fail_index_run(index_run: IndexRun, created_by: str, started: float) -> None:
+    try:
+        _close_index_run(index_run, STATUS_FAILURE, created_by, started)
+    except Exception:  # noqa: BLE001 - never mask the original error
+        logger.exception("could not mark index_run_id=%s failed", index_run.index_run_id)
+
+
 def _start_index_run(document: DocumentRecord, created_by: str) -> IndexRun:
     """Persist the index version if new, then open a RUNNING index run for it."""
     index_version = insert_index_version_if_not_exist(get_index_setting())
@@ -227,20 +303,21 @@ def _store_document(
     document_source: str,
     created_by: str,
     started: float,
+    parsed_document_id: int | None = None,
+    content_ids: dict[str, int] | None = None,
 ) -> Document:
     """Insert the document; if that fails, mark the run FAILURE and re-raise."""
     try:
         return insert_document(
-            document, document_source=document_source, created_by=created_by
+            document,
+            document_source=document_source,
+            created_by=created_by,
+            parsed_document_id=parsed_document_id,
+            content_ids=content_ids,
         )
     except Exception as exc:
-        # Decision 2026-11-14: do not leave the run at RUNNING after a failure.
-        try:
-            _close_index_run(index_run, STATUS_FAILURE, created_by, started)
-        except Exception:  # noqa: BLE001 - never mask the original error
-            logger.exception("could not mark index_run_id=%s failed", index_run.index_run_id)
+        _fail_index_run(index_run, created_by, started)
         if isinstance(exc, psycopg.errors.UniqueViolation):
-            # same file or same content already active under this version (decisions 2026-11-29)
             raise DuplicateDocumentError(
                 f"{document.doc_id!r} duplicates an active document under this index version"
             ) from exc

@@ -127,3 +127,5 @@ Rules:
 - `ruff` for lint, `pytest` for tests
 - No secrets in the repo; `.env` for local config, `.env.example` committed
 - Commit messages state what changed and why, not just what
+- Don't restate in code a decision already recorded in `decisions.md` or another doc: no comments or docstrings that repeat its reasons. The doc is the single place for it, which keeps the code clean.
+- Comment only non-obvious logic that no doc explains, and then the *why*, not the *what*

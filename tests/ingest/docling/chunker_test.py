@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
+import pytest
 from docling_core.types.doc import DocItemLabel
 
 from src.ingest.docling.chunker import (
@@ -229,3 +230,95 @@ class TestBuildChunkRecord:
             chunk_index=0, chunk=chunk, content="text", doc=SimpleNamespace(), source_hash="abc", doc_id="d",
         )
         assert record.embedding_vector is None
+
+
+def _item(ref: str, label: str, text: str = "", level: int | None = None, parent: str = "#/body"):
+    from types import SimpleNamespace
+
+    from tests.conftest import make_prov
+
+    prov = [] if label in ("list", "inline", "unspecified") else [make_prov(page_no=2)]
+    return SimpleNamespace(
+        self_ref=ref, label=label, text=text, level=level, prov=prov,
+        parent=SimpleNamespace(cref=parent),
+    )
+
+
+def _doc(items: list):
+    from types import SimpleNamespace
+
+    root = _item("#/body", "unspecified", parent=None)
+    return SimpleNamespace(iterate_items=lambda with_groups=False: [(i, 0) for i in [root, *items]])
+
+
+def _paths(items: list) -> list[list[str]]:
+    from src.ingest.docling.chunker import extract_parsed_items
+
+    return [p.heading_path for p in extract_parsed_items(_doc(items))]
+
+
+def test_extract_parsed_items_builds_heading_path_and_parents() -> None:
+    from src.ingest.docling.chunker import extract_parsed_items
+
+    items = [
+        _item("#/texts/0", "title", "Doc"),
+        _item("#/texts/1", "section_header", "Intro", level=1),
+        _item("#/texts/2", "text", "p1"),
+        _item("#/texts/3", "section_header", "Detail", level=2),
+        _item("#/groups/0", "list"),
+        _item("#/texts/4", "list_item", "li", parent="#/groups/0"),
+        _item("#/texts/5", "section_header", "Next", level=1),
+        _item("#/texts/6", "text", "p2"),
+    ]
+
+    parsed = extract_parsed_items(_doc(items))
+
+    assert parsed[0].stable_ref == "#/texts/0"
+    assert [p.heading_path for p in parsed] == [
+        [],
+        ["Doc"],
+        ["Doc", "Intro"],
+        ["Doc", "Intro"],
+        ["Doc", "Intro", "Detail"],
+        ["Doc", "Intro", "Detail"],
+        ["Doc"],
+        ["Doc", "Next"],
+    ]
+    group, list_item = parsed[4], parsed[5]
+    assert (group.label, group.text, group.page_no, group.parent_ref) == ("list", "", None, None)
+    assert list_item.parent_ref == "#/groups/0"
+    assert parsed[2].parent_ref is None
+    assert parsed[2].page_no == 2 and parsed[2].bbox is not None
+
+
+def test_leading_unnumbered_header_becomes_title() -> None:
+    items = [
+        _item("#/texts/0", "section_header", "Brake Guide", level=1),
+        _item("#/texts/1", "section_header", "1 Introduction", level=1),
+        _item("#/texts/2", "text", "p"),
+    ]
+    assert _paths(items) == [[], ["Brake Guide"], ["Brake Guide", "1 Introduction"]]
+
+
+@pytest.mark.parametrize("first", ["1 Introduction", "2.3 Scope", "IV. Results", "A. Annex"])
+def test_numbered_first_header_is_not_promoted(first: str) -> None:
+    items = [
+        _item("#/texts/0", "section_header", first, level=1),
+        _item("#/texts/1", "section_header", "Other", level=1),
+    ]
+    assert _paths(items) == [[], []]
+
+
+def test_no_promotion_when_a_title_exists_or_text_comes_first() -> None:
+    with_title = [
+        _item("#/texts/0", "section_header", "Preface", level=1),
+        _item("#/texts/1", "title", "Real Title"),
+        _item("#/texts/2", "section_header", "Body", level=1),
+    ]
+    assert _paths(with_title) == [[], [], ["Real Title"]]
+    text_first = [
+        _item("#/texts/0", "text", "intro text"),
+        _item("#/texts/1", "section_header", "Heading", level=1),
+        _item("#/texts/2", "section_header", "Next", level=1),
+    ]
+    assert _paths(text_first) == [[], [], []]
