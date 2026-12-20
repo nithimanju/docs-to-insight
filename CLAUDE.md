@@ -103,6 +103,24 @@ MRR, NDCG@10, notes). Never remove a row.
 regression beyond a stated tolerance. The tolerance value must have a
 `decisions.md` entry explaining how it was chosen.
 
+## Naming: issues, branches, commits and PRs
+
+Every piece of work starts from an issue. Its key is **`DOC-{n}`**, where `n` counts up from 1 and is separate from GitHub's own `#` number.
+
+| Item | Format | Example |
+|---|---|---|
+| Issue title | `{KEY}: <short description>` | `DOC-1: Store uploaded originals by sha256` |
+| Branch | `{key}-<short-description>` (lowercase, hyphens) | `doc-1-store-originals-by-sha256` |
+| Commit subject | `{KEY}: <short description>` (imperative, at most 72 characters) | `DOC-1: Hash uploads while streaming` |
+| PR title | `{KEY}: <short description>` | `DOC-1: Store uploaded originals by sha256` |
+| PR body | first line `Closes #<GitHub number>` | `Closes #4` |
+
+Rules:
+1. **Next key:** list issues with `gh issue list --state all --search "DOC- in:title"` and use the highest number plus 1. Never reuse a number, even from a closed issue.
+2. **No work without a key.** If the work has no issue yet, create the issue first.
+3. Commits and PRs use the key of the issue they belong to, followed by their own short description. One commit may serve only one issue.
+4. The commit body says *why*, as in the conventions below. The PR body links the decision entry it follows.
+
 ## Conventions
 
 - Python 3.11+, type hints throughout

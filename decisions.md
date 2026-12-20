@@ -1547,6 +1547,12 @@ relative, not absolute. No p95 target is set by this entry.
 (more warm-up or more passes needed), the embedding time dominates so the index barely shows (then
 report the SQL time as the headline), or the numbers cannot be reproduced.
 
+## [2026-12-20] Naming convention for issues, branches, commits and PRs
+**Chose:** every piece of work has an issue keyed `DOC-{n}`, counted from 1 separately from GitHub's `#` number. Issue titles, commit subjects and PR titles all start with `DOC-{n}: <short description>`; branches are `doc-{n}-<short-description>`; the PR body starts with `Closes #<GitHub number>`. Full rules are in CLAUDE.md. Issues #4 and #5 become DOC-1 and DOC-2.
+**Rejected:** using GitHub's `#` number alone, because it is shared with PRs and doesn't say which project an item belongs to; Shrusmi uses `SAR-{n}` for the same reason. **Rejected:** free-form commit messages, because they can't be traced back to an issue.
+**Trade-off accepted:** the next key must be looked up by hand (`gh issue list`), and earlier issues #1 to #3 and earlier commits don't follow the convention.
+**How we'd know this was wrong:** keys get duplicated or skipped, or commits regularly end up without a key because no issue fits small fixes.
+
 ## Debug drill
 
 
