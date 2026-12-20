@@ -16,5 +16,4 @@ frontend/admin/*.tsbuildinfo
 logs/**
 *.egg-info/
 
-# Stored originals (DOCS_HOME default)
 data/

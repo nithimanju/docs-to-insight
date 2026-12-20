@@ -24,7 +24,6 @@ services:
       - ../..:/workspace
       - ${DOC_INTEL_HF_CACHE:-${USERPROFILE}/.cache/huggingface}:/cache/huggingface
       - ${DOC_INTEL_TORCH_CACHE:-${USERPROFILE}/.cache/torch}:/cache/torch
-      # Host folder from .env DOCS_HOST_HOME (absolute path), else the named volume.
       - ${DOCS_HOST_HOME:-doc_intel_docs_home}:/data/docs_home
     depends_on:
       db:
