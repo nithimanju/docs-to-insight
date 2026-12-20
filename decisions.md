@@ -1748,6 +1748,50 @@ checked only for UTF-8, so a text file of the wrong kind is caught by Docling, n
 cover, uploads of excluded formats are common, or Docling detects a different format than the
 extension chose.
 
+## [2026-12-20] Document read APIs and MCP tools for client applications and agents (DOC-16)
+**Chose:** three read operations on one `document_read_service`, exposed both as REST routes
+(FastAPI, for any client application) and as an MCP server with tools (official `mcp` SDK 2.4.0,
+MIT; in 2.x `FastMCP` is renamed `MCPServer`; stateless streamable HTTP at `/mcp` in the same app,
+for any MCP-capable agent). The service knows nothing about who calls it. Accepted Host/Origin
+headers come from `MCP_ALLOWED_HOSTS` / `MCP_ALLOWED_ORIGINS` (default: localhost only), so an
+agent in another container can be let in by name without turning the check off:
+- `list_document(name_query, after, limit)`: name search (`ILIKE`, wildcards escaped) over
+  documents active under the current index version that have content at the current content
+  version; keyset cursor on `parsed_document_id` (`id > after ORDER BY id`).
+- `fetch_doc_metadata(parsed_document_id)`: name, relative source path (never the absolute
+  path), sha256, MIME type, size_bytes, created_by, created date, item_count, text_chars, linked
+  `document` id and status. `item_count` (every row, groups included: what paging walks) and
+  `text_chars` (sum of `content` length over spoken content types) are computed at ingest from
+  the items already in memory and stored as two new `parsed_document` columns, written by
+  `save_parsed` in the same transaction as the rows; they describe `current_version`. The
+  migration backfills existing documents from an aggregate over `parsed_content`.
+- `fetch_doc_content(parsed_document_id, is_paginated, after, limit)`: `parsed_content` rows in
+  `reading_order` (stable_ref, label, text, parent_id, heading_path, page_no, bbox); paginated by
+  `reading_order` cursor returning `next_after`, or the full document with no ceiling.
+New setting `PARSED_CONTENT_VERSION` (env, int >= 1), independent of `index_version`: raised on
+any Docling/parsing change that alters stored content. Ingest writes `parsed_content` at that
+version and sets `parsed_document.current_version` to it; reads return only that version. No API
+takes or returns a version. A document without content at that version is not listed, and
+metadata/content return 404. All three are cached behind a cache interface; DOC-16 uses an
+in-process store keyed by id (the version is fixed for the life of a process). The list cache is
+cleared after every ingest and every delete/deactivate.
+**Rejected:** `page`/`limit` offsets (slower the deeper you read; clients read forward);
+a ceiling on full content (the client decides from metadata); naming the key `doc_id` (already the
+filename stem in `DocumentRecord`); taking a version from the caller; auto-generating MCP from
+the REST routes (tool shape would follow HTTP, not agent needs); a TTL-only list cache (stale
+right after ingest); computing item_count/text_chars at read time (a scan per document on every
+cold read, when ingest already has the numbers in memory).
+**Trade-off accepted:** the in-process cache is correct only with one API worker; with several,
+clearing reaches only the worker that ran the ingest until Redis lands (DOC-17, keys then carry
+the version). A deactivation through the `del_document` CLI runs in another process, so the API
+keeps listing that document until restart or DOC-17. After a version bump, old documents disappear from the list until re-parsed
+(DOC-18). Full content over MCP can flood an agent's context. No auth: these routes expose full
+text and must stay on localhost until auth exists. Clients should decide full vs paginated on
+`item_count`/`text_chars`, not `size_bytes` (a scanned PDF is large with little text).
+**How we'd know this was wrong:** list results stale after an ingest under one worker; content
+reads dominating latency despite the cache; a client needing random access (seek to a
+section) that a forward-only cursor cannot serve.
+
 ## Debug drill
 
 

@@ -421,3 +421,16 @@ def test_ingest_stores_docx_with_its_extension_and_mime_type(
 
     assert calls["stored_extension"] == ".docx"
     assert calls["parsed"].mime_type.endswith("wordprocessingml.document")
+
+
+def test_ingest_clears_read_cache_and_uses_env_content_version(
+    calls: dict[str, Any], ingest_pipeline: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cleared: list[int | None] = []
+    monkeypatch.setattr(svc, "clear_cache_for_document", cleared.append)
+    monkeypatch.setattr(svc.settings, "PARSED_CONTENT_VERSION", 4)
+
+    svc.ingest_document(PDF, {"filename": "a.pdf"})
+
+    assert calls["parsed"].current_version == 4
+    assert cleared == [3]

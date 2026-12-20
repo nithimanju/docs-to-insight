@@ -18,6 +18,7 @@ from docling.datamodel.base_models import DocumentStream
 
 from src.config import settings
 from src.config.index_settings import get_index_setting
+from src.documents.services.document_read_service import clear_cache_for_document
 from src.embed.client import EmbeddingFailedError, embed_documents
 from src.ingest.docling.chunker import chunk_docling_document
 from src.ingest.docling.converter import convert_document
@@ -83,6 +84,7 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
         mime_type=upload_format.mime_type,
         size_bytes=len(content),
         created_by=created_by,
+        current_version=settings.PARSED_CONTENT_VERSION,
     )
     embedded, index_run, content_ids = _embed_while_preparing(
         document, parsed, created_by, started
@@ -97,6 +99,7 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
         content_ids,
     )
     _close_index_run(index_run, STATUS_COMPLETED, created_by, started)
+    clear_cache_for_document(parsed.parsed_document_id)
 
     logger.info(
         "stored document_id=%s index_run_id=%s confidences=%s chunks=%s doc_id=%s",

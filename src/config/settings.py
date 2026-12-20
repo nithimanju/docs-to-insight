@@ -112,3 +112,23 @@ INGEST_ALLOWED_FORMATS: frozenset[str] = frozenset(
     ).split(",")
     if name.strip()
 )
+
+PARSED_CONTENT_VERSION: int = int(os.getenv("PARSED_CONTENT_VERSION", "1"))
+READ_LIST_DEFAULT_LIMIT: int = int(os.getenv("READ_LIST_DEFAULT_LIMIT", "50"))
+READ_LIST_MAX_LIMIT: int = int(os.getenv("READ_LIST_MAX_LIMIT", "200"))
+READ_CONTENT_DEFAULT_LIMIT: int = int(os.getenv("READ_CONTENT_DEFAULT_LIMIT", "100"))
+READ_CONTENT_MAX_LIMIT: int = int(os.getenv("READ_CONTENT_MAX_LIMIT", "1000"))
+READ_CACHE_MAX_ENTRIES: int = int(os.getenv("READ_CACHE_MAX_ENTRIES", "512"))
+
+MCP_ALLOWED_HOSTS: list[str] = [
+    h.strip()
+    for h in os.getenv("MCP_ALLOWED_HOSTS", "127.0.0.1:*,localhost:*,[::1]:*").split(",")
+    if h.strip()
+]
+MCP_ALLOWED_ORIGINS: list[str] = [
+    o.strip()
+    for o in os.getenv(
+        "MCP_ALLOWED_ORIGINS", "http://127.0.0.1:*,http://localhost:*,http://[::1]:*"
+    ).split(",")
+    if o.strip()
+]

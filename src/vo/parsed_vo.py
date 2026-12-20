@@ -16,6 +16,8 @@ class ParsedDocument:
     created_by: str
     current_version: int = 1
     parsed_document_id: int | None = None
+    item_count: int = 0
+    text_chars: int = 0
 
 
 @dataclass

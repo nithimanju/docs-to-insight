@@ -20,7 +20,8 @@ dependencies = [
   "fastapi>=0.162.7",
   "uvicorn[standard]>=0.54.0",
   "python-multipart>=0.0.9",
-  "httpx>=0.27"
+  "httpx>=0.27",
+  "mcp>=2.4,<3"
 ]
 
 [project.optional-dependencies]

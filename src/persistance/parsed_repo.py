@@ -12,22 +12,27 @@ from src.config.postgres import connect
 from src.ingest.docling.models import ParsedItem
 from src.vo.parsed_vo import ParsedDocument
 
-_content_type_cache: dict[str, int] = {}
+_content_type_cache: dict[str, tuple[int, bool]] = {}
 _content_type_lock = threading.Lock()
 
 
-def _load_content_type_ids(conn: psycopg.Connection) -> dict[str, int]:
+def _load_content_types(conn: psycopg.Connection) -> dict[str, tuple[int, bool]]:
     with conn.cursor() as cur:
-        cur.execute("SELECT content_type, parsed_content_type_id FROM parsed_content_type")
-        return dict(cur.fetchall())
+        cur.execute(
+            "SELECT content_type, parsed_content_type_id, spoken FROM parsed_content_type"
+        )
+        return {label: (type_id, spoken) for label, type_id, spoken in cur.fetchall()}
 
 
-def _content_type_ids(conn: psycopg.Connection, labels: set[str]) -> dict[str, int]:
-    """Cached label -> id map; reloaded from the table only when a label is missing."""
+def _content_types(conn: psycopg.Connection, labels: set[str]) -> dict[str, tuple[int, bool]]:
+    """Cached label -> (id, spoken) map; reloaded only when a label is missing."""
     global _content_type_cache
     with _content_type_lock:
         if not labels <= _content_type_cache.keys():
-            _content_type_cache = _load_content_type_ids(conn)
+            _content_type_cache = _load_content_types(conn)
+        unknown = sorted(labels - _content_type_cache.keys())
+        if unknown:
+            raise ValueError(f"parsed_content_type has no row for labels {unknown}")
         return _content_type_cache
 
 
@@ -37,7 +42,7 @@ def _upsert_parsed_document(conn: psycopg.Connection, parsed: ParsedDocument) ->
             "INSERT INTO parsed_document (name, source, sha, mime_type, size_bytes, created_by) "
             "VALUES (%s, %s, %s, %s, %s, %s) "
             "ON CONFLICT (sha) DO UPDATE SET sha = EXCLUDED.sha "
-            "RETURNING parsed_document_id, current_version",
+            "RETURNING parsed_document_id",
             (
                 parsed.name,
                 parsed.source,
@@ -47,7 +52,29 @@ def _upsert_parsed_document(conn: psycopg.Connection, parsed: ParsedDocument) ->
                 parsed.created_by,
             ),
         )
-        parsed.parsed_document_id, parsed.current_version = cur.fetchone()
+        parsed.parsed_document_id = cur.fetchone()[0]
+
+
+def _set_version_and_counts(
+    conn: psycopg.Connection,
+    parsed: ParsedDocument,
+    items: list[ParsedItem],
+    types: dict[str, tuple[int, bool]],
+) -> None:
+    parsed.item_count = len(items)
+    parsed.text_chars = sum(len(i.text) for i in items if types[i.label][1])
+    with conn.cursor() as cur:
+        cur.execute(
+            "UPDATE parsed_document SET current_version = %s, item_count = %s, text_chars = %s, "
+            "modified_date = now(), modified_by = %s WHERE parsed_document_id = %s",
+            (
+                parsed.current_version,
+                parsed.item_count,
+                parsed.text_chars,
+                parsed.created_by,
+                parsed.parsed_document_id,
+            ),
+        )
 
 
 def _existing_content_ids(conn: psycopg.Connection, parsed: ParsedDocument) -> dict[str, int]:
@@ -61,13 +88,11 @@ def _existing_content_ids(conn: psycopg.Connection, parsed: ParsedDocument) -> d
 
 
 def _insert_content(
-    conn: psycopg.Connection, parsed: ParsedDocument, items: list[ParsedItem]
+    conn: psycopg.Connection,
+    parsed: ParsedDocument,
+    items: list[ParsedItem],
+    types: dict[str, tuple[int, bool]],
 ) -> dict[str, int]:
-    type_ids = _content_type_ids(conn, {i.label for i in items})
-    unknown = sorted({i.label for i in items} - type_ids.keys())
-    if unknown:
-        raise ValueError(f"parsed_content_type has no row for labels {unknown}")
-
     ids: dict[str, int] = {}
     with conn.cursor() as cur:
         for order, item in enumerate(items):
@@ -80,7 +105,7 @@ def _insert_content(
                 (
                     parsed.parsed_document_id,
                     parsed.current_version,
-                    type_ids[item.label],
+                    types[item.label][0],
                     item.text,
                     order,
                     item.stable_ref,
@@ -101,17 +126,19 @@ def save_parsed(
     items: list[ParsedItem],
     conn: psycopg.Connection | None = None,
 ) -> dict[str, int]:
-    """Insert or reuse the parsed_document by sha, and its current version's content.
+    """Insert or reuse the parsed_document by sha, and its content at ``parsed.current_version``.
 
-    Fills ``parsed.parsed_document_id`` and ``parsed.current_version``; returns
+    Fills ``parsed.parsed_document_id``, ``item_count`` and ``text_chars``; returns
     ``{stable_ref: parsed_content_id}``. Content already stored for that version is reused.
     """
     if conn is None:
         with connect() as own_conn:
             return save_parsed(parsed, items, own_conn)
     try:
+        types = _content_types(conn, {i.label for i in items})
         _upsert_parsed_document(conn, parsed)
-        ids = _existing_content_ids(conn, parsed) or _insert_content(conn, parsed, items)
+        ids = _existing_content_ids(conn, parsed) or _insert_content(conn, parsed, items, types)
+        _set_version_and_counts(conn, parsed, items, types)
         conn.commit()
     except Exception:
         conn.rollback()
