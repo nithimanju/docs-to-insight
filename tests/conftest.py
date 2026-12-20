@@ -36,7 +36,12 @@ def make_ingest_document(n_chunks: int = 2) -> SimpleNamespace:
         for i in range(n_chunks)
     ]
     return SimpleNamespace(
-        doc_id="a", status="success", chunks=chunks, errors=[], source_hash="h" * 32
+        doc_id="a",
+        status="success",
+        chunks=chunks,
+        errors=[],
+        source_hash="h" * 32,
+        parsed_items=[],
     )
 
 
@@ -72,9 +77,12 @@ def ingest_pipeline(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> N
         calls["run_inserted"] = True
         return SimpleNamespace(**{**vars(run), "index_run_id": 5})
 
-    def fake_insert_document(doc: Any, document_source: str, created_by: str) -> Any:
+    def fake_insert_document(
+        doc: Any, document_source: str, created_by: str, **parsed: Any
+    ) -> Any:
         calls["document_source"] = document_source
         calls["created_by"] = created_by
+        calls["parsed_link"] = parsed
         if calls.get("fail_insert"):
             raise RuntimeError("db down")
         return SimpleNamespace(document_id=11, confidences=[], chunks=doc.chunks)
@@ -86,7 +94,15 @@ def ingest_pipeline(monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]) -> N
         calls["stored_bytes"] = content
         return SimpleNamespace(sha256="ab" * 32, relative_path="originals/ab/x.pdf", reused=False)
 
+    def fake_save_parsed(parsed: Any, items: list[Any]) -> dict[str, int]:
+        calls["parsed"] = parsed
+        if calls.get("fail_parsed"):
+            raise RuntimeError("parsed insert failed")
+        parsed.parsed_document_id = 3
+        return {"#/texts/0": 30}
+
     monkeypatch.setattr(svc, "store_original", fake_store)
+    monkeypatch.setattr(svc, "save_parsed", fake_save_parsed)
     monkeypatch.setattr(svc, "convert_document", fake_convert)
     monkeypatch.setattr(svc, "chunk_docling_document", lambda conv: document)
     monkeypatch.setattr(svc, "embed_documents", lambda texts, ids: [[0.1], None])

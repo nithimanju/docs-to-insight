@@ -111,13 +111,15 @@ def _vector_literal(vector: list[float] | None) -> str | None:
     return None if vector is None else "[" + ",".join(repr(float(x)) for x in vector) + "]"
 
 
-def _insert_document_row(conn: psycopg.Connection, document: Document) -> int:
+def _insert_document_row(
+    conn: psycopg.Connection, document: Document, parsed_document_id: int | None = None
+) -> int:
     with conn.cursor() as cur:
         cur.execute(
             "INSERT INTO document (index_run_id, index_version_id, document_name, "
             "document_source, status_id, source_hash, start_time, end_time, errors, "
-            "created_date, created_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING document_id",
+            "created_date, created_by, parsed_document_id) "
+            "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING document_id",
             (
                 document.index_run.index_run_id,
                 document.index_run.index_version.index_version_id,
@@ -130,6 +132,7 @@ def _insert_document_row(conn: psycopg.Connection, document: Document) -> int:
                 Jsonb(document.errors),
                 datetime.now(timezone.utc),
                 document.created_by,
+                parsed_document_id,
             ),
         )
         return cur.fetchone()[0]
@@ -206,13 +209,42 @@ def _insert_chunks(conn: psycopg.Connection, document: Document) -> None:
                 cur.nextset()
 
 
+def chunk_content_map_rows(
+    record: DocumentRecord, document: Document, content_ids: dict[str, int]
+) -> list[tuple[int, int, int]]:
+    """(chunk_id, parsed_content_id, ordinal) for each chunk's source items, deduplicated."""
+    rows: list[tuple[int, int, int]] = []
+    for source, chunk in zip(record.chunks, document.chunks, strict=True):
+        seen: set[int] = set()
+        for ref in source.item_refs:
+            content_id = content_ids.get(ref)
+            if content_id is not None and content_id not in seen:
+                rows.append((chunk.chunk_id, content_id, len(seen)))
+                seen.add(content_id)
+    return rows
+
+
+def _insert_chunk_content_map(
+    conn: psycopg.Connection, rows: list[tuple[int, int, int]], created_by: str
+) -> None:
+    with conn.cursor() as cur:
+        for batch in _batches(rows, DB_BATCH_SIZE):
+            cur.executemany(
+                "INSERT INTO document_chunk_content_map "
+                "(chunk_id, parsed_content_id, ordinal, created_by) VALUES (%s, %s, %s, %s)",
+                [(*row, created_by) for row in batch],
+            )
+
+
 def insert_document(
     record: DocumentRecord,
     document_source: str | None = None,
     conn: psycopg.Connection | None = None,
     created_by: str = "system",
+    parsed_document_id: int | None = None,
+    content_ids: dict[str, int] | None = None,
 ) -> Document:
-    """Insert document, then its confidences, then its chunks, in one transaction.
+    """Insert document, confidences, chunks and the chunk-content map in one transaction.
 
     No duplicate check here: a second active copy of the same file name or content under
     one index version fails on the partial UNIQUE indexes (psycopg ``UniqueViolation``).
@@ -220,14 +252,20 @@ def insert_document(
     """
     if conn is None:
         with connect() as own_conn:
-            return insert_document(record, document_source, own_conn, created_by)
+            return insert_document(
+                record, document_source, own_conn, created_by, parsed_document_id, content_ids
+            )
 
     document = format_to_document_entities(record, document_source, created_by)[0]
     try:
         ensure_status(conn, document.status)
-        document.document_id = _insert_document_row(conn, document)
+        document.document_id = _insert_document_row(conn, document, parsed_document_id)
         _insert_confidences(conn, document)
         _insert_chunks(conn, document)
+        if content_ids:
+            _insert_chunk_content_map(
+                conn, chunk_content_map_rows(record, document, content_ids), created_by
+            )
         conn.commit()
     except Exception:
         conn.rollback()

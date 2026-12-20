@@ -3,11 +3,11 @@
 docker compose --env-file .env -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml up -d
 docker exec -it doc-intel-dev bash
 **GPU + Docling VLM mode (Granite-Docling on NVIDIA GPU):**
-docker compose --env-file .env -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose.gpu.yml -f docker/dev/docker-compose.vlm.yml up -d --build
+docker compose --env-file .env -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml -f docker/dev/docker-compose.gpu.yml -f docker/dev/docker-compose.vlm.yml up -d --build
 docker exec -it doc-intel-dev python -c "import torch; print(torch.cuda.is_available())"
 docker exec -it doc-intel-dev printenv DOCLING_IS_VLM
 nvidia-smi -l 2
-(Use the GPU overlay alone, without `docker-compose.vlm.yml`, for the standard pipeline on GPU. Drop both for CPU.)
+(Drop `docker-compose.vlm.yml` for the standard pipeline on GPU. Drop both `docker-compose.gpu.yml` and `docker-compose.vlm.yml` for CPU: the app and the embedder then both run on the CPU.)
 
 **Alembic Commands:**
 python -m alembic revision -m "message"
@@ -18,6 +18,9 @@ Every upload that passes validation is kept at `/data/docs_home/originals/<sha25
 **Embedding Server:**
 docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml --env-file .env up -d embed
 docker logs -f doc-intel-embed
+This starts the CPU embedder (`cpu-1.9`). For the GPU embedder, add the GPU overlay after the embed file:
+docker compose -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml -f docker/dev/docker-compose.gpu.yml --env-file .env up -d embed
+(`docker-compose.gpu.yml` switches `embed` to image `86-1.9`, built for compute capability 8.6 GPUs such as the RTX 30xx; other GPUs need their own tag, see the TEI docs. Always list `docker-compose-embed.yml` whenever you use the GPU overlay: on its own the overlay would create an incomplete `embed` service.)
 
 ## Results
 

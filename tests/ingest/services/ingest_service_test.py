@@ -188,8 +188,8 @@ def test_store_document_returns_stored_document(monkeypatch: pytest.MonkeyPatch)
     stored = SimpleNamespace(document_id=11)
     seen: dict[str, Any] = {}
 
-    def fake_insert(doc: Any, document_source: str, created_by: str) -> Any:
-        seen.update(source=document_source, created_by=created_by)
+    def fake_insert(doc: Any, document_source: str, created_by: str, **parsed: Any) -> Any:
+        seen.update(source=document_source, created_by=created_by, **parsed)
         return stored
 
     monkeypatch.setattr(svc, "insert_document", fake_insert)
@@ -200,7 +200,12 @@ def test_store_document_returns_stored_document(monkeypatch: pytest.MonkeyPatch)
     )
 
     assert result is stored
-    assert seen == {"source": "src", "created_by": "bob"}
+    assert seen == {
+        "source": "src",
+        "created_by": "bob",
+        "parsed_document_id": None,
+        "content_ids": None,
+    }
 
 
 def test_store_document_failure_marks_run_failed_and_reraises(
@@ -328,7 +333,7 @@ def test_invalid_content_stops_before_any_work(calls: dict[str, Any]) -> None:
 
 
 @pytest.mark.usefixtures("ingest_pipeline")
-def test_embedding_failure_creates_no_index_run(
+def test_embedding_failure_marks_run_failed_and_stores_nothing(
     monkeypatch: pytest.MonkeyPatch, calls: dict[str, Any]
 ) -> None:
     def boom(texts: list[str], ids: list[int]) -> None:
@@ -339,5 +344,36 @@ def test_embedding_failure_creates_no_index_run(
     with pytest.raises(EmbeddingFailedError):
         svc.ingest_document(PDF, {"filename": "a.pdf"})
 
-    assert "run_inserted" not in calls
-    assert "finish_status" not in calls
+    assert calls["finish_status"] == STATUS_FAILURE
+    assert "document_source" not in calls
+
+
+def test_parsed_insert_failure_marks_run_failed_and_stores_nothing(
+    calls: dict[str, Any], ingest_pipeline: None
+) -> None:
+    calls["fail_parsed"] = True
+
+    with pytest.raises(RuntimeError, match="parsed insert failed"):
+        svc.ingest_document(PDF, {"filename": "a.pdf"})
+
+    assert calls["finish_status"] == STATUS_FAILURE
+    assert "document_source" not in calls
+
+
+def test_ingest_saves_parsed_document_and_links_it(
+    calls: dict[str, Any], ingest_pipeline: None
+) -> None:
+    svc.ingest_document(PDF, {"filename": "dir/a.pdf", "created_by": "bob"})
+
+    parsed = calls["parsed"]
+    assert (parsed.name, parsed.sha, parsed.source) == ("a.pdf", "ab" * 32, "originals/ab/x.pdf")
+    assert (parsed.mime_type, parsed.size_bytes, parsed.created_by) == (
+        "application/pdf",
+        len(PDF),
+        "bob",
+    )
+    assert calls["parsed_link"] == {
+        "parsed_document_id": 3,
+        "content_ids": {"#/texts/0": 30},
+    }
+    assert calls["finish_status"] == STATUS_COMPLETED
