@@ -28,6 +28,7 @@ from docling.document_converter import DocumentConverter, PdfFormatOption
 from docling.pipeline.vlm_pipeline import VlmPipeline
 
 from src.config import settings
+from src.ingest.docling.docling_parse_backend import DoclingParseBackend
 from src.utils.logger import logger
 
 
@@ -79,7 +80,7 @@ def _resolve_pdf_backend(name: str) -> Any:
     if key in {"pypdfium2", "pypdfium"}:
         return PyPdfiumDocumentBackend
     if key in {"docling_parse", "docling-parse", "default"}:
-        return "docling_parse"
+        return DoclingParseBackend
     raise ValueError(
         f"Unknown DOCLING_PDF_BACKEND={name!r}; use 'pypdfium2' or 'docling_parse'"
     )
@@ -239,7 +240,7 @@ def get_default_modes(
     layout_batch_size: int = 4,
     table_batch_size: int = 4,
     ocr_batch_size: int = 4,
-    backend: Any = PyPdfiumDocumentBackend,
+    backend: Any = DoclingParseBackend,
     do_heading_hierarchy: bool = True,
 ) -> dict[Any, Any]:
     pipeline_options = PdfPipelineOptions()

@@ -1822,6 +1822,42 @@ https://www.theregister.com/2025/05/01/redis_returns_to_open_source/ ; Valkey im
 Docker Hub `valkey/valkey`; package metadata of `redis` 8.2.1 (MIT) and `fakeredis` 2.41.0
 (BSD-3-Clause, used only in tests).
 
+## [2026-12-26] docling_parse is the default PDF backend (DOC-19) (drafted by AI, author to confirm)
+**Chose:** `DOCLING_PDF_BACKEND=docling_parse` as the default. `DoclingParseBackend` subclasses
+Docling's own backend and turns a soft hyphen (U+00AD) at a line end into `-`, because Docling's
+line joiner only recognizes `-` (`over` + `haul` otherwise stays two words). `pypdfium2` stays selectable.
+**Evidence:** text layer of all 236 corpus PDFs, first 3 pages (540 pages), `pypdfium2` vs
+`docling_parse`: stray single letters 3493 vs 1556, space before punctuation 1090 vs 206,
+unreadable characters 2135 vs 364, time 10.0 s vs 10.9 s. Full pipeline, 20 files, one page each:
+space before punctuation 33 vs 0, unreadable characters 91 vs 0, time 66.6 s vs 70.3 s.
+**Rejected:** staying on `pypdfium2`, because it splits words on old scans (`availabl e`).
+**Rejected:** full-page OCR everywhere, because OCR is already most of the conversion time.
+**Trade-off accepted:** not better on every file: stray letters rose in 13 files and fell in 46.
+`RCRIT-20V092-8173.pdf` loses about a quarter of its text (bold headings); its text layer is
+damaged under both backends. `pdf_backend` is part of the index version, so switching starts a new
+version, and documents must be ingested again before search and the read APIs show them.
+**How we'd know this was wrong:** recall or quote matches drop against the baseline in an eval run on
+the new version, or more files turn up with missing text. Peak memory per backend was not compared.
+
+## [2026-12-26] GPU OCR is an optional image and Compose overlay (DOC-20) (drafted by AI, author to confirm)
+**Chose:** `docker-compose.gpu-ocr.yml`, used on top of `docker-compose.gpu.yml`, runs `dev` from
+`doc-intel-dev:gpu-ocr`: the normal image with `onnxruntime-gpu` 1.32.0 instead of `onnxruntime`.
+Packages are kept in `data/wheels/` (git-ignored), so a rebuild does not download them again. CPU OCR
+stays the default. Supersedes only the rejection of `onnxruntime-gpu` in "OCR backend is a setting"
+(2026-11-29): its reason was matching CUDA libraries, and 1.32.0 loads with the image's CUDA 13.2 and
+cuDNN 9 once `nvidia-curand` 10.4.2.66 is added.
+**Evidence:** RTX 3050 4 GB, 7 files, 20 pages, one run each, identical text. Batches of 4: 66.1 s with
+CPU OCR, 37.3 s with GPU OCR. Batches 8/8/12 beside the embedding service: 32.8 s with it idle; with it
+busy, 96.3 s against 79.3 s for CPU OCR. Peak GPU memory 3,954 of 4,096 MB (30 pages of one long file).
+**Rejected:** GPU OCR as the default, because about 140 MB is spare and it is slower than CPU OCR while
+embedding is busy. **Rejected:** `DOCLING_OCR_BACKEND=torch`, because RapidOCR's `.pth` file fails
+PyTorch's `weights_only=True` check, and turning that off lets a model file run code.
+**Trade-off accepted:** a second image to rebuild whenever `doc-intel-dev:latest` changes. Whether OCR
+ran on the CPU or GPU is not recorded in the index version. If CUDA fails to load, ONNX Runtime falls
+back to the CPU with only a log message.
+**How we'd know this was wrong:** out-of-memory errors while ingesting one document at a time, or text
+that differs between CPU and GPU OCR. Two ingests at once were not tested.
+
 ## Debug drill
 
 

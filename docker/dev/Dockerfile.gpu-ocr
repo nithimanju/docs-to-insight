@@ -1,0 +1,13 @@
+# syntax=docker/dockerfile:1
+# doc-intel-dev with GPU OCR. Fetch the wheels once, then build offline from data/wheels:
+#   pip download onnxruntime-gpu==1.32.0 nvidia-curand==10.4.2.66 --no-deps --only-binary=:all: --platform manylinux_2_28_x86_64 --platform manylinux_2_27_x86_64 --python-version 3.12 -d data/wheels
+#   docker build -f docker/dev/Dockerfile.gpu-ocr -t doc-intel-dev:gpu-ocr data/wheels
+FROM doc-intel-dev:latest
+
+# Both packages install the same `onnxruntime` module, so the CPU one has to go first.
+RUN --mount=type=bind,target=/wheels \
+    pip uninstall -y onnxruntime \
+ && pip install --no-index --no-deps /wheels/onnxruntime_gpu-1.32.0-*.whl /wheels/nvidia_curand-10.4.2.66-*.whl
+
+# ONNX Runtime does not search the pip-installed CUDA folders by itself.
+ENV LD_LIBRARY_PATH=/usr/local/lib/python3.12/site-packages/nvidia/cu13/lib:/usr/local/lib/python3.12/site-packages/nvidia/cudnn/lib

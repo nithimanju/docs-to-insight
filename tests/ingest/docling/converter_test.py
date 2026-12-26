@@ -8,6 +8,7 @@ the real project ``.env`` file and don't depend on load order.
 from __future__ import annotations
 
 import pytest
+from docling.backend.pdf_backend import PdfDocumentBackend
 from docling.backend.pypdfium2_backend import PyPdfiumDocumentBackend
 from docling.datamodel.accelerator_options import AcceleratorDevice
 from docling.datamodel.base_models import InputFormat
@@ -21,6 +22,7 @@ from src.ingest.docling.converter import (
     get_default_modes,
     load_docling_config,
 )
+from src.ingest.docling.docling_parse_backend import DoclingParseBackend
 
 
 class TestResolvePdfBackend:
@@ -30,7 +32,12 @@ class TestResolvePdfBackend:
 
     @pytest.mark.parametrize("name", ["docling_parse", "docling-parse", "default", "DEFAULT"])
     def test_recognizes_docling_parse_variants(self, name):
-        assert _resolve_pdf_backend(name) == "docling_parse"
+        assert _resolve_pdf_backend(name) is DoclingParseBackend
+
+    @pytest.mark.parametrize("name", ["pypdfium2", "docling_parse"])
+    def test_docling_accepts_every_resolved_backend(self, name):
+        modes = get_default_modes(backend=_resolve_pdf_backend(name))
+        assert issubclass(modes[InputFormat.PDF].backend, PdfDocumentBackend)
 
     def test_unknown_backend_raises(self):
         with pytest.raises(ValueError, match="Unknown DOCLING_PDF_BACKEND"):
@@ -77,7 +84,7 @@ class TestGetDefaultModes:
         """backend's default must be a real backend class, not a name string."""
         modes = get_default_modes()
         opts = modes[InputFormat.PDF]
-        assert opts.backend is PyPdfiumDocumentBackend
+        assert opts.backend is DoclingParseBackend
 
 
 class TestLoadDoclingConfig:
