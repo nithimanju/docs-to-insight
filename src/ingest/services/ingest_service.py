@@ -85,6 +85,7 @@ def ingest_document(content: bytes, metadata: dict[str, Any]) -> IngestResult:
         size_bytes=len(content),
         created_by=created_by,
         current_version=settings.PARSED_CONTENT_VERSION,
+        spoken_policy=meta.spoken_policy,
     )
     embedded, index_run, content_ids = _embed_while_preparing(
         document, parsed, created_by, started

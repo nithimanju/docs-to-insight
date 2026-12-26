@@ -39,9 +39,10 @@ def _content_types(conn: psycopg.Connection, labels: set[str]) -> dict[str, tupl
 def _upsert_parsed_document(conn: psycopg.Connection, parsed: ParsedDocument) -> None:
     with conn.cursor() as cur:
         cur.execute(
-            "INSERT INTO parsed_document (name, source, sha, mime_type, size_bytes, created_by) "
-            "VALUES (%s, %s, %s, %s, %s, %s) "
-            "ON CONFLICT (sha) DO UPDATE SET sha = EXCLUDED.sha "
+            "INSERT INTO parsed_document (name, source, sha, mime_type, size_bytes, created_by, "
+            "spoken_policy) VALUES (%s, %s, %s, %s, %s, %s, %s) "
+            "ON CONFLICT (sha) DO UPDATE SET spoken_policy = "
+            "COALESCE(EXCLUDED.spoken_policy, parsed_document.spoken_policy) "
             "RETURNING parsed_document_id",
             (
                 parsed.name,
@@ -50,6 +51,7 @@ def _upsert_parsed_document(conn: psycopg.Connection, parsed: ParsedDocument) ->
                 parsed.mime_type,
                 parsed.size_bytes,
                 parsed.created_by,
+                None if parsed.spoken_policy is None else Jsonb(parsed.spoken_policy),
             ),
         )
         parsed.parsed_document_id = cur.fetchone()[0]

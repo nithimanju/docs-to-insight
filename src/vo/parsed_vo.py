@@ -18,6 +18,7 @@ class ParsedDocument:
     parsed_document_id: int | None = None
     item_count: int = 0
     text_chars: int = 0
+    spoken_policy: dict[str, str] | None = None
 
 
 @dataclass

@@ -100,3 +100,11 @@ def test_success_returns_service_result_and_passes_bytes_and_metadata(
     assert seen["metadata"]["filename"] == "a.pdf"
     assert seen["metadata"]["source_url"] == "https://x/a.pdf"
     assert seen["metadata"]["created_by"] == "system"
+
+
+@pytest.mark.parametrize("policy", [{"tabel": "skip"}, {"table": "whisper"}])
+def test_rejects_a_bad_spoken_policy(client: TestClient, policy: dict[str, str]) -> None:
+    response = _post(client, PDF, {"filename": "a.pdf", "spoken_policy": policy})
+
+    assert response.status_code == 422
+    assert "spoken_policy" in response.json()["detail"][0]["loc"]

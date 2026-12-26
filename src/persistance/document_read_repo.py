@@ -86,7 +86,8 @@ def fetch_metadata(
     sql = f"""
         SELECT pd.parsed_document_id, pd.name, pd.source AS source_path, pd.sha AS sha256,
                pd.mime_type, pd.size_bytes, pd.item_count, pd.text_chars, pd.created_by,
-               pd.created_date, d.document_id, d.status_name AS document_status
+               pd.created_date, d.document_id, d.status_name AS document_status,
+               coalesce(pd.spoken_policy, '{{}}'::jsonb) AS spoken_policy
         FROM parsed_document AS pd
         {_LATEST_ACTIVE_DOCUMENT}
         WHERE {_VISIBLE} AND pd.parsed_document_id = %(parsed_document_id)s
@@ -111,9 +112,14 @@ def fetch_content(
     sql = """
         SELECT pc.parsed_content_id, pc.reading_order, pc.stable_ref,
                t.content_type, t.spoken, pc.content AS text, pc.parent_id,
-               pc.heading_path, pc.page_no, pc.bbox
+               pc.heading_path, pc.page_no, pc.bbox,
+               coalesce(parent_type.content_type = 'inline', FALSE) AS is_inline
         FROM parsed_content AS pc
-        JOIN parsed_content_type AS t USING (parsed_content_type_id)
+        JOIN parsed_content_type AS t
+          ON t.parsed_content_type_id = pc.parsed_content_type_id
+        LEFT JOIN parsed_content AS parent ON parent.parsed_content_id = pc.parent_id
+        LEFT JOIN parsed_content_type AS parent_type
+          ON parent_type.parsed_content_type_id = parent.parsed_content_type_id
         WHERE pc.parsed_document_id = %(parsed_document_id)s
           AND pc.version = %(content_version)s
           AND pc.active

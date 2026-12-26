@@ -113,3 +113,25 @@ def test_save_parsed_writes_content_version_and_spoken_counts() -> None:
     assert inserted_versions == {3}
     update = next(p for s, p in conn.executed if s.startswith("UPDATE parsed_document"))
     assert update[:3] == (3, 3, 8)
+
+
+def _upsert(parsed: ParsedDocument) -> tuple[str, Any]:
+    conn = _Conn({"text": (1, True)})
+    parsed_repo.save_parsed(parsed, [_item("#/texts/0", "text", "Hello")], conn)
+    return next((s, p) for s, p in conn.executed if "INSERT INTO parsed_document " in s)
+
+
+def test_save_parsed_stores_the_spoken_policy() -> None:
+    parsed = _parsed()
+    parsed.spoken_policy = {"table": "speak"}
+
+    _, params = _upsert(parsed)
+
+    assert params[-1].obj == {"table": "speak"}
+
+
+def test_save_parsed_without_a_policy_keeps_the_stored_one() -> None:
+    sql, params = _upsert(_parsed())
+
+    assert params[-1] is None
+    assert "COALESCE(EXCLUDED.spoken_policy, parsed_document.spoken_policy)" in sql

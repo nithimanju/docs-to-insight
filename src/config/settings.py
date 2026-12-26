@@ -7,6 +7,8 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from src.config.spoken_policy import SpokenPolicy, parse_spoken_policy
+
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 load_dotenv(_REPO_ROOT / ".env", override=False)
 
@@ -114,6 +116,12 @@ INGEST_ALLOWED_FORMATS: frozenset[str] = frozenset(
 )
 
 PARSED_CONTENT_VERSION: int = int(os.getenv("PARSED_CONTENT_VERSION", "1"))
+DEFAULT_SPOKEN_POLICY = (
+    "document_index=skip,footnote=skip,reference=skip,table=announce,formula=announce,code=announce"
+)
+SPOKEN_POLICY: SpokenPolicy = parse_spoken_policy(
+    os.getenv("SPOKEN_POLICY", DEFAULT_SPOKEN_POLICY)
+)
 READ_LIST_DEFAULT_LIMIT: int = int(os.getenv("READ_LIST_DEFAULT_LIMIT", "50"))
 READ_LIST_MAX_LIMIT: int = int(os.getenv("READ_LIST_MAX_LIMIT", "200"))
 READ_CONTENT_DEFAULT_LIMIT: int = int(os.getenv("READ_CONTENT_DEFAULT_LIMIT", "100"))

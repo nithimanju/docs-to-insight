@@ -98,7 +98,7 @@ def _content(
 
 def test_content_types_are_seeded(conn: psycopg.Connection) -> None:
     rows = dict(conn.execute("SELECT content_type, spoken FROM parsed_content_type"))
-    assert len(rows) == 31
+    assert len(rows) == 43
     assert rows["section_header"] is True
     assert rows["page_header"] is False
     assert rows["picture"] is False
@@ -169,7 +169,7 @@ def test_document_has_nullable_parsed_document_id(conn: psycopg.Connection) -> N
 
 
 def test_downgrade_then_upgrade(migrated: None) -> None:
-    _alembic("downgrade", "-1")
+    _alembic("downgrade", "f1b4d8a3c5e7")
     with psycopg.connect(_conninfo(TEST_DB)) as connection:
         gone = connection.execute("SELECT to_regclass('parsed_content')").fetchone()
         assert gone == (None,)
@@ -196,3 +196,46 @@ def _chunk(conn: psycopg.Connection) -> int:
         "created_by) VALUES (%s, 0, 'c', now(), 'test') RETURNING chunk_id",
         (document_id,),
     ).fetchone()[0]
+
+
+def test_spoken_policy_is_kept_replaced_and_cleared(conn: psycopg.Connection) -> None:
+    from src.persistance import parsed_repo
+    from src.vo.parsed_vo import ParsedDocument
+
+    def upsert(policy: dict[str, str] | None) -> dict[str, str] | None:
+        parsed = ParsedDocument("p.pdf", "s", "p" * 64, "application/pdf", 1, "test")
+        parsed.spoken_policy = policy
+        parsed_repo._upsert_parsed_document(conn, parsed)
+        return conn.execute(
+            "SELECT spoken_policy FROM parsed_document WHERE sha = %s", ("p" * 64,)
+        ).fetchone()[0]
+
+    assert upsert(None) is None
+    assert upsert({"table": "speak"}) == {"table": "speak"}
+    assert upsert(None) == {"table": "speak"}
+    assert upsert({}) == {}
+
+
+def test_fetch_content_marks_pieces_of_a_sentence(conn: psycopg.Connection) -> None:
+    from src.persistance.document_read_repo import fetch_content
+
+    doc = _parsed_document(conn)
+    group = _content(conn, doc, order=0, ref="#/groups/0", content_type="inline")
+    piece = _content(conn, doc, order=1, ref="#/texts/0", content_type="code")
+    _content(conn, doc, order=2, ref="#/texts/1", content_type="code")
+    conn.execute(
+        "UPDATE parsed_content SET parent_id = %s WHERE parsed_content_id = %s", (group, piece)
+    )
+
+    rows = fetch_content(doc, 1, -1, None, conn)
+
+    assert [r["is_inline"] for r in rows] == [False, True, False]
+
+
+def test_every_seeded_item_type_can_be_named_in_a_policy(conn: psycopg.Connection) -> None:
+    from docling_core.types.doc.labels import GroupLabel
+
+    from src.config.spoken_policy import check_spoken_policy
+
+    seeded = {row[0] for row in conn.execute("SELECT content_type FROM parsed_content_type")}
+    check_spoken_policy(dict.fromkeys(seeded - {g.value for g in GroupLabel}, "skip"))
