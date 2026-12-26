@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from pydantic import BaseModel
 
@@ -10,6 +10,7 @@ from src.cache.read_cache import ReadCache, build_read_cache
 from src.config import settings
 from src.config.index_settings import get_index_setting
 from src.config.postgres import connect
+from src.config.spoken_policy import SpokenPolicy, check_spoken_policy, resolve_spoken_mode
 from src.documents.dto.document_dto import (
     ContentItem,
     DocumentContent,
@@ -24,6 +25,15 @@ _LIST_PREFIX = "list:"
 _M = TypeVar("_M", bound=BaseModel)
 
 cache: ReadCache = build_read_cache()
+
+
+class _StoredContent(BaseModel):
+    """What the cache holds: rows as stored, before any spoken policy is applied."""
+
+    parsed_document_id: int
+    ingest_policy: SpokenPolicy
+    rows: list[dict[str, Any]]
+    next_after: int | None
 
 
 class DocumentNotFoundError(LookupError):
@@ -122,8 +132,36 @@ def fetch_doc_content(
     is_paginated: bool = True,
     after: int = -1,
     limit: int | None = None,
+    spoken_policy: SpokenPolicy | None = None,
 ) -> DocumentContent:
     """Content in reading order; paginated from ``after`` (exclusive), or the whole document."""
+    read_policy = spoken_policy or {}
+    check_spoken_policy(read_policy)
+    stored = _stored_content(parsed_document_id, is_paginated, after, limit)
+    return DocumentContent(
+        parsed_document_id=parsed_document_id,
+        items=[_content_item(row, stored.ingest_policy, read_policy) for row in stored.rows],
+        next_after=stored.next_after,
+    )
+
+
+def _content_item(
+    row: dict[str, Any], ingest_policy: SpokenPolicy, read_policy: SpokenPolicy
+) -> ContentItem:
+    mode = resolve_spoken_mode(
+        row["content_type"],
+        row["spoken"],
+        row["is_inline"],
+        settings.SPOKEN_POLICY,
+        ingest_policy,
+        read_policy,
+    )
+    return ContentItem(**{**row, "spoken": mode == "speak", "spoken_mode": mode})
+
+
+def _stored_content(
+    parsed_document_id: int, is_paginated: bool, after: int, limit: int | None
+) -> _StoredContent:
     if is_paginated:
         limit = settings.READ_CONTENT_DEFAULT_LIMIT if limit is None else limit
         _check_limit(limit, settings.READ_CONTENT_MAX_LIMIT)
@@ -131,19 +169,20 @@ def fetch_doc_content(
     else:
         after, limit = -1, None
     gen = cache.generation(_doc_prefix(parsed_document_id))
-    key = None if gen < 0 else f"{_doc_prefix(parsed_document_id)}g{gen}:content:{after}:{limit}"
-    if (hit := _cached(key, DocumentContent)) is not None:
+    key = None if gen < 0 else f"{_doc_prefix(parsed_document_id)}g{gen}:rows:{after}:{limit}"
+    if (hit := _cached(key, _StoredContent)) is not None:
         return hit
 
-    fetch_doc_metadata(parsed_document_id)  # same visibility rule as list and metadata
+    metadata = fetch_doc_metadata(parsed_document_id)  # same visibility rule as list and metadata
     fetch = None if limit is None else limit + 1
     rows = document_read_repo.fetch_content(
         parsed_document_id, settings.PARSED_CONTENT_VERSION, after, fetch
     )
     page = rows if limit is None else rows[:limit]
-    result = DocumentContent(
+    result = _StoredContent(
         parsed_document_id=parsed_document_id,
-        items=[ContentItem(**row) for row in page],
+        ingest_policy=metadata.spoken_policy,
+        rows=page,
         next_after=(
             page[-1]["reading_order"] if limit is not None and len(rows) > limit else None
         ),

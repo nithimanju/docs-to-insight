@@ -7,6 +7,7 @@ from typing import Annotated, TypeVar
 
 from fastapi import APIRouter, HTTPException, Query
 
+from src.config.spoken_policy import SpokenPolicyError, parse_spoken_policy
 from src.documents.dto.document_dto import DocumentContent, DocumentList, DocumentMetadata
 from src.documents.services import document_read_service as service
 
@@ -20,7 +21,7 @@ def _call(func: Callable[[], T]) -> T:
         return func()
     except service.DocumentNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except service.InvalidReadRequestError as exc:
+    except (service.InvalidReadRequestError, SpokenPolicyError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -44,7 +45,12 @@ def fetch_doc_content(
     is_paginated: bool = True,
     after: Annotated[int, Query(description="Last reading_order received; -1 to start")] = -1,
     limit: int | None = None,
+    spoken_policy: Annotated[
+        str, Query(description="Overrides for this request, such as table=speak,footnote=speak")
+    ] = "",
 ) -> DocumentContent:
     return _call(
-        lambda: service.fetch_doc_content(parsed_document_id, is_paginated, after, limit)
+        lambda: service.fetch_doc_content(
+            parsed_document_id, is_paginated, after, limit, parse_spoken_policy(spoken_policy)
+        )
     )

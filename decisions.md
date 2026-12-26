@@ -1858,6 +1858,31 @@ back to the CPU with only a log message.
 **How we'd know this was wrong:** out-of-memory errors while ingesting one document at a time, or text
 that differs between CPU and GPU OCR. Two ingests at once were not tested.
 
+## [2026-12-27] Spoken content types are configurable per app and document (DOC-21) (approved by author)
+**Chose:** a spoken policy maps a Docling content type to a mode: `speak`, `skip` or `announce` (the app says
+a short sentence of its own, such as "table with 40 rows"). The last one sent wins: the seeded
+`parsed_content_type.spoken` flag, `SPOKEN_POLICY` in `.env`, `spoken_policy` in the `/ingest` metadata
+(stored on `parsed_document`), then `spoken_policy` on a content read (REST and the MCP tool
+`fetch_doc_content`). Types that a policy does not name fall through to the previous one.
+Default: skip `document_index`, `footnote`, `reference`; announce `table`, `formula`, `code`.
+Form fields, checkboxes and handwriting stay spoken.
+Items inside an `inline` group are pieces of one sentence, so they follow the mode of `text`: Docling labels
+the `s` in "When `s` comes into scope" as `code`.
+Content items gain `spoken_mode`; `spoken` stays and is true only for `speak`. An unknown type or mode is
+rejected (422, tool error, or a failed start for `.env`). The read cache holds content before the policy is
+applied, so a policy change never serves stale modes. Ingesting a file again without a policy keeps the
+stored one; sending `{}` clears it.
+**Rejected:** yes/no per type, because it cannot express "say that a table is here". Ingest-only overrides,
+because a listener's change would need a new ingest, and the MCP server has no ingest tool. Changing the
+seeded flags, because they are shared by every app. Copying the mode onto each `parsed_content` row,
+because an `.env` change would then need a backfill.
+**Trade-off accepted:** `spoken` now returns false for tables, formulas and code unless a policy says
+otherwise. `text_chars` still counts by the seeded flag, so it does not change with the policy. Citations
+inside a sentence and reference lists cannot be targeted: Docling gives them no type of their own (in two
+test papers, references were `list_item`).
+**How we'd know this was wrong:** clients keep a policy of their own beside this one, or need a mode that
+depends on something other than the content type.
+
 ## Debug drill
 
 

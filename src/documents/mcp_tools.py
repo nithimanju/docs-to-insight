@@ -11,6 +11,7 @@ from mcp.server.transport_security import TransportSecuritySettings
 from starlette.applications import Starlette
 
 from src.config import settings
+from src.config.spoken_policy import SpokenPolicy, SpokenPolicyError
 from src.documents.dto.document_dto import DocumentContent, DocumentList, DocumentMetadata
 from src.documents.services import document_read_service as service
 
@@ -30,7 +31,11 @@ def _call(func: Callable[[], T]) -> T:
     """Turn expected service errors into tool errors, so the agent sees their message."""
     try:
         return func()
-    except (service.DocumentNotFoundError, service.InvalidReadRequestError) as exc:
+    except (
+        service.DocumentNotFoundError,
+        service.InvalidReadRequestError,
+        SpokenPolicyError,
+    ) as exc:
         raise ToolError(str(exc)) from exc
 
 
@@ -55,14 +60,19 @@ def fetch_doc_content(
     is_paginated: bool = True,
     after: int = -1,
     limit: int | None = None,
+    spoken_policy: SpokenPolicy | None = None,
 ) -> DocumentContent:
     """Document items in reading order.
 
     Paginated: items with reading_order > `after` (start at -1), at most `limit`; pass the
     returned `next_after` as `after` for the next page. Not paginated: the whole document.
+    Each item has a `spoken_mode`: speak, skip or announce. `spoken_policy` overrides it by
+    content type for this call, for example {"footnote": "speak"}.
     """
     return _call(
-        lambda: service.fetch_doc_content(parsed_document_id, is_paginated, after, limit)
+        lambda: service.fetch_doc_content(
+            parsed_document_id, is_paginated, after, limit, spoken_policy
+        )
     )
 
 

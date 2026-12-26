@@ -2,9 +2,21 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import AfterValidator, BaseModel, ConfigDict
+from pydantic_core import PydanticCustomError
+
+from src.config.spoken_policy import SpokenPolicy, SpokenPolicyError, check_spoken_policy
+
+
+def _known_content_types(policy: SpokenPolicy) -> SpokenPolicy:
+    try:
+        check_spoken_policy(policy)
+    except SpokenPolicyError as exc:
+        # A plain ValueError would put the exception in the error's ctx, which is not JSON.
+        raise PydanticCustomError("spoken_policy", "{reason}", {"reason": str(exc)}) from exc
+    return policy
 
 
 class IngestMetadata(BaseModel):
@@ -17,6 +29,7 @@ class IngestMetadata(BaseModel):
     licence: str | None = None
     description: str | None = None
     created_by: str = "system"
+    spoken_policy: Annotated[SpokenPolicy, AfterValidator(_known_content_types)] | None = None
 
 
 class IngestResult(BaseModel):

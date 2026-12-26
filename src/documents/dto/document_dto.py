@@ -7,6 +7,8 @@ from typing import Any
 
 from pydantic import BaseModel
 
+from src.config.spoken_policy import SpokenMode, SpokenPolicy
+
 
 class DocumentSummary(BaseModel):
     parsed_document_id: int
@@ -33,6 +35,7 @@ class DocumentMetadata(BaseModel):
     created_date: datetime
     document_id: int
     document_status: str
+    spoken_policy: SpokenPolicy
 
 
 class ContentItem(BaseModel):
@@ -41,6 +44,7 @@ class ContentItem(BaseModel):
     stable_ref: str
     content_type: str
     spoken: bool
+    spoken_mode: SpokenMode
     text: str
     parent_id: int | None
     heading_path: list[str]

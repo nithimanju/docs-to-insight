@@ -434,3 +434,14 @@ def test_ingest_clears_read_cache_and_uses_env_content_version(
 
     assert calls["parsed"].current_version == 4
     assert cleared == [3]
+
+
+@pytest.mark.usefixtures("ingest_pipeline")
+@pytest.mark.parametrize("policy", [None, {}, {"table": "speak"}])
+def test_ingest_passes_the_spoken_policy_to_the_parsed_document(
+    calls: dict[str, Any], policy: dict[str, str] | None
+) -> None:
+    override = {} if policy is None else {"spoken_policy": policy}
+    svc.ingest_document(PDF, {"filename": "a.pdf", **override})
+
+    assert calls["parsed"].spoken_policy == policy

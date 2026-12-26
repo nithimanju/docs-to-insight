@@ -39,11 +39,19 @@ By default only localhost Host/Origin headers are accepted. To let an agent in a
 2. Check its size: `GET /documents/{parsed_document_id}/metadata` (MCP `fetch_doc_metadata`). Returns name, `source_path`, `sha256`, MIME type, `size_bytes`, `item_count`, `text_chars`, created by/date, and the linked `document_id` and status. Decide full vs paginated on `item_count`/`text_chars`, not `size_bytes`.
 3. Read it: `GET /documents/{parsed_document_id}/content?is_paginated=true&after=-1&limit=100` (MCP `fetch_doc_content`). Items in `reading_order` with `stable_ref`, `content_type`, `spoken`, `text`, `parent_id`, `heading_path`, `page_no`, `bbox`; pass `next_after` as `after`. `is_paginated=false` returns the whole document.
 
+**What is spoken (`SPOKEN_POLICY`, DOC-21):** each item has a `spoken_mode`: `speak`, `skip`, or `announce` (the app says a short sentence, such as "table with 40 rows"). The last one sent wins:
+1. `SPOKEN_POLICY` in `.env`: `table=announce,footnote=skip`
+2. at ingest, in the metadata, stored with the document: `{"filename": "a.pdf", "spoken_policy": {"table": "speak"}}`
+3. on a read: `GET /documents/{parsed_document_id}/content?spoken_policy=footnote=speak`, or `spoken_policy` (an object) in MCP `fetch_doc_content`
+
+Code or formulas inside a sentence follow `text`. An unknown type or mode is rejected.
+
 Only documents with content at `PARSED_CONTENT_VERSION` and an active row under the current index version are visible; others return 404.
 
 | Setting | Default | Meaning |
 |---|---|---|
 | `PARSED_CONTENT_VERSION` | `1` | Version of the parsed content ingest writes and the read APIs serve. Raise it when a parsing change alters the stored content. |
+| `SPOKEN_POLICY` | skip `document_index`, `footnote`, `reference`; announce `table`, `formula`, `code` | What an app speaks, as `type=mode` pairs separated by commas. Types not named keep their seeded flag. |
 | `READ_LIST_DEFAULT_LIMIT` / `READ_LIST_MAX_LIMIT` | `50` / `200` | List page size. |
 | `READ_CONTENT_DEFAULT_LIMIT` / `READ_CONTENT_MAX_LIMIT` | `100` / `1000` | Content page size (full mode has no limit). |
 | `READ_CACHE_MAX_ENTRIES` | `512` | Size of the in-process read cache (`CACHE_BACKEND=memory`). |

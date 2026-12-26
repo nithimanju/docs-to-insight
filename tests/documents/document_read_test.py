@@ -28,14 +28,14 @@ def _summary(i: int) -> dict[str, Any]:
 def _meta(i: int) -> dict[str, Any]:
     return {**_summary(i), "source_path": f"originals/{i}", "sha256": "ab" * 32,
             "size_bytes": 10, "item_count": 5, "text_chars": 40, "created_by": "t",
-            "document_id": 100 + i, "document_status": "success"}
+            "document_id": 100 + i, "document_status": "success", "spoken_policy": {}}
 
 
 def _item(order: int) -> dict[str, Any]:
     return {"parsed_content_id": order + 1, "reading_order": order,
             "stable_ref": f"#/texts/{order}", "content_type": "text", "spoken": True,
             "text": f"t{order}", "parent_id": None, "heading_path": [], "page_no": None,
-            "bbox": None}
+            "bbox": None, "is_inline": False}
 
 
 @pytest.fixture
@@ -186,6 +186,78 @@ def test_unavailable_cache_still_reads_from_the_database(
     svc.fetch_doc_metadata(1)
 
     assert repo["calls"] == 4
+
+
+# --- spoken policy --------------------------------------------------------------------
+
+
+@pytest.fixture
+def typed(repo: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """Items: text, table, footnote, and a code piece inside a sentence."""
+    rows = [
+        {**_item(0), "content_type": "text"},
+        {**_item(1), "content_type": "table"},
+        {**_item(2), "content_type": "footnote"},
+        {**_item(3), "content_type": "code", "is_inline": True},
+    ]
+    repo["policy"] = {}
+    monkeypatch.setattr(svc.document_read_repo, "fetch_content", lambda *a: rows)
+    monkeypatch.setattr(
+        svc.document_read_repo,
+        "fetch_metadata",
+        lambda pid, *a: {**_meta(pid), "spoken_policy": repo["policy"]},
+    )
+    monkeypatch.setattr(
+        svc.settings, "SPOKEN_POLICY", {"table": "announce", "footnote": "skip", "code": "announce"}
+    )
+    return repo
+
+
+def _modes(content: Any) -> list[str]:
+    return [i.spoken_mode for i in content.items]
+
+
+def test_env_policy_sets_the_modes(typed: dict[str, Any]) -> None:
+    content = svc.fetch_doc_content(1, False)
+
+    assert _modes(content) == ["speak", "announce", "skip", "speak"]
+    assert [i.spoken for i in content.items] == [True, False, False, True]
+
+
+def test_ingest_policy_beats_env_and_read_policy_beats_both(typed: dict[str, Any]) -> None:
+    typed["policy"] = {"table": "skip", "footnote": "announce"}
+
+    assert _modes(svc.fetch_doc_content(1, False)) == ["speak", "skip", "announce", "speak"]
+    read = svc.fetch_doc_content(1, False, spoken_policy={"footnote": "speak"})
+    assert _modes(read) == ["speak", "skip", "speak", "speak"]
+    assert svc.fetch_doc_metadata(1).spoken_policy == {"table": "skip", "footnote": "announce"}
+
+
+def test_cached_content_follows_a_changed_policy(
+    typed: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    svc.fetch_doc_content(1, False, spoken_policy={"table": "speak"})
+    monkeypatch.setattr(svc.document_read_repo, "fetch_content", None)  # must come from the cache
+
+    assert _modes(svc.fetch_doc_content(1, False))[1] == "announce"
+    monkeypatch.setattr(svc.settings, "SPOKEN_POLICY", {})
+    assert _modes(svc.fetch_doc_content(1, False))[1] == "speak"
+
+
+def test_rest_and_mcp_accept_a_read_policy(typed: dict[str, Any], client: TestClient) -> None:
+    rest = client.get("/documents/1/content", params={"spoken_policy": "table=speak,footnote=speak"})
+    mcp = mcp_tools.fetch_doc_content(1, spoken_policy={"table": "speak"})
+
+    assert [i["spoken_mode"] for i in rest.json()["items"]] == ["speak"] * 4
+    assert _modes(mcp) == ["speak", "speak", "skip", "speak"]
+
+
+def test_rest_and_mcp_reject_an_unknown_type(typed: dict[str, Any], client: TestClient) -> None:
+    response = client.get("/documents/1/content", params={"spoken_policy": "tabel=skip"})
+    assert response.status_code == 422
+    assert "tabel" in response.json()["detail"]
+    with pytest.raises(ToolError, match="tabel"):
+        mcp_tools.fetch_doc_content(1, spoken_policy={"tabel": "skip"})
 
 
 # --- REST -----------------------------------------------------------------------------
