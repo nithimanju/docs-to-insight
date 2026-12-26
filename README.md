@@ -9,6 +9,11 @@ docker exec -it doc-intel-dev printenv DOCLING_IS_VLM
 nvidia-smi -l 2
 (Drop `docker-compose.vlm.yml` for the standard pipeline on GPU. Drop both `docker-compose.gpu.yml` and `docker-compose.vlm.yml` for CPU: the app and the embedder then both run on the CPU.)
 
+**GPU OCR (optional, NVIDIA, load one document at a time):**
+Build `doc-intel-dev:latest` first. The two packages go in `data/wheels/`; the download command is at the top of `docker/dev/Dockerfile.gpu-ocr` and is needed only once.
+docker compose --env-file .env -f docker/dev/docker-compose.yml -f docker/dev/docker-compose-db.yml -f docker/dev/docker-compose-embed.yml -f docker/dev/docker-compose.gpu.yml -f docker/dev/docker-compose.gpu-ocr.yml up -d --build
+Leave out `docker-compose.gpu-ocr.yml` to go back to CPU OCR.
+
 **Alembic Commands:**
 python -m alembic revision -m "message"
 python -m alembic upgrade head

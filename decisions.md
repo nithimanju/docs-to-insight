@@ -1839,6 +1839,25 @@ version, and documents must be ingested again before search and the read APIs sh
 **How we'd know this was wrong:** recall or quote matches drop against the baseline in an eval run on
 the new version, or more files turn up with missing text. Peak memory per backend was not compared.
 
+## [2026-12-26] GPU OCR is an optional image and Compose overlay (DOC-20) (drafted by AI, author to confirm)
+**Chose:** `docker-compose.gpu-ocr.yml`, used on top of `docker-compose.gpu.yml`, runs `dev` from
+`doc-intel-dev:gpu-ocr`: the normal image with `onnxruntime-gpu` 1.32.0 instead of `onnxruntime`.
+Packages are kept in `data/wheels/` (git-ignored), so a rebuild does not download them again. CPU OCR
+stays the default. Supersedes only the rejection of `onnxruntime-gpu` in "OCR backend is a setting"
+(2026-11-29): its reason was matching CUDA libraries, and 1.32.0 loads with the image's CUDA 13.2 and
+cuDNN 9 once `nvidia-curand` 10.4.2.66 is added.
+**Evidence:** RTX 3050 4 GB, 7 files, 20 pages, one run each, identical text. Batches of 4: 66.1 s with
+CPU OCR, 37.3 s with GPU OCR. Batches 8/8/12 beside the embedding service: 32.8 s with it idle; with it
+busy, 96.3 s against 79.3 s for CPU OCR. Peak GPU memory 3,954 of 4,096 MB (30 pages of one long file).
+**Rejected:** GPU OCR as the default, because about 140 MB is spare and it is slower than CPU OCR while
+embedding is busy. **Rejected:** `DOCLING_OCR_BACKEND=torch`, because RapidOCR's `.pth` file fails
+PyTorch's `weights_only=True` check, and turning that off lets a model file run code.
+**Trade-off accepted:** a second image to rebuild whenever `doc-intel-dev:latest` changes. Whether OCR
+ran on the CPU or GPU is not recorded in the index version. If CUDA fails to load, ONNX Runtime falls
+back to the CPU with only a log message.
+**How we'd know this was wrong:** out-of-memory errors while ingesting one document at a time, or text
+that differs between CPU and GPU OCR. Two ingests at once were not tested.
+
 ## Debug drill
 
 

@@ -1,0 +1,8 @@
+# Overlay: run OCR on the NVIDIA GPU. Always combine with docker-compose.gpu.yml (see README.md).
+services:
+  dev:
+    image: doc-intel-dev:gpu-ocr
+    # Without this, `--build` would tag the CPU image as gpu-ocr.
+    build:
+      context: ../../data/wheels
+      dockerfile: ../../docker/dev/Dockerfile.gpu-ocr
