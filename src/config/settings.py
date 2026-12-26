@@ -56,7 +56,7 @@ DOCLING_OCR_BACKEND: str = os.getenv("DOCLING_OCR_BACKEND", "onnxruntime")
 DOCLING_DO_HEADING_HIERARCHY: bool = (
     os.getenv("DOCLING_DO_HEADING_HIERARCHY", "true") == "true"
 )
-DOCLING_PDF_BACKEND: str = os.getenv("DOCLING_PDF_BACKEND", "pypdfium2")
+DOCLING_PDF_BACKEND: str = os.getenv("DOCLING_PDF_BACKEND", "docling_parse")
 # Docling pipeline batch sizes (speed vs GPU memory); not part of the index version.
 DOCLING_LAYOUT_BATCH_SIZE: int = int(os.getenv("DOCLING_LAYOUT_BATCH_SIZE", "4"))
 DOCLING_TABLE_BATCH_SIZE: int = int(os.getenv("DOCLING_TABLE_BATCH_SIZE", "4"))

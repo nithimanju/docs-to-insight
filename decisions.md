@@ -1822,6 +1822,23 @@ https://www.theregister.com/2025/05/01/redis_returns_to_open_source/ ; Valkey im
 Docker Hub `valkey/valkey`; package metadata of `redis` 8.2.1 (MIT) and `fakeredis` 2.41.0
 (BSD-3-Clause, used only in tests).
 
+## [2026-12-26] docling_parse is the default PDF backend (DOC-19) (drafted by AI, author to confirm)
+**Chose:** `DOCLING_PDF_BACKEND=docling_parse` as the default. `DoclingParseBackend` subclasses
+Docling's own backend and turns a soft hyphen (U+00AD) at a line end into `-`, because Docling's
+line joiner only recognizes `-` (`over` + `haul` otherwise stays two words). `pypdfium2` stays selectable.
+**Evidence:** text layer of all 236 corpus PDFs, first 3 pages (540 pages), `pypdfium2` vs
+`docling_parse`: stray single letters 3493 vs 1556, space before punctuation 1090 vs 206,
+unreadable characters 2135 vs 364, time 10.0 s vs 10.9 s. Full pipeline, 20 files, one page each:
+space before punctuation 33 vs 0, unreadable characters 91 vs 0, time 66.6 s vs 70.3 s.
+**Rejected:** staying on `pypdfium2`, because it splits words on old scans (`availabl e`).
+**Rejected:** full-page OCR everywhere, because OCR is already most of the conversion time.
+**Trade-off accepted:** not better on every file: stray letters rose in 13 files and fell in 46.
+`RCRIT-20V092-8173.pdf` loses about a quarter of its text (bold headings); its text layer is
+damaged under both backends. `pdf_backend` is part of the index version, so switching starts a new
+version, and documents must be ingested again before search and the read APIs show them.
+**How we'd know this was wrong:** recall or quote matches drop against the baseline in an eval run on
+the new version, or more files turn up with missing text. Peak memory per backend was not compared.
+
 ## Debug drill
 
 
